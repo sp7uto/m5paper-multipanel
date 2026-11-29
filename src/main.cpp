@@ -687,7 +687,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.4.0");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.4.1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1094,7 +1094,11 @@ static bool faTouch(int x,int y){
 static constexpr unsigned galleryPage=10;
 static constexpr int galleryW=912,galleryH=332;
 static constexpr size_t galleryMaxBytes=2*1024*1024;
-static M5Canvas galleryCanvas(&M5.Display);
+static M5Canvas galleryCanvas(&M5.Display),galleryFrame(&M5.Display);
+static bool galleryFull=false,galleryViewDirty=true,galleryFrameReady=false;
+static unsigned galleryTurn=0,galleryZoom=0;
+static float galleryPanX=0,galleryPanY=0;
+static const float galleryZooms[]={1.0f,1.5f,2.0f,3.0f,4.0f};
 static String galleryPath,galleryStatus;
 static uint32_t galleryWidth=0,galleryHeight=0,galleryBytes=0;
 static bool galleryReady=false,galleryDirty=false;
@@ -1152,10 +1156,10 @@ static bool galleryDimensions(const uint8_t* p,size_t n,unsigned kind,uint32_t& 
  return width&&height&&width<=2048&&height<=2048&&uint64_t(width)*height<=2097152ULL;
 }
 static void galleryRelease(){
- galleryCanvas.deleteSprite();galleryReady=false;
+ galleryFrame.deleteSprite();galleryCanvas.deleteSprite();galleryReady=false;galleryFrameReady=false;galleryViewDirty=true;
 }
 static void galleryOpen(const String& path){
- galleryRelease();galleryPath=path;galleryDirty=true;galleryStatus="";galleryEpoch=sdAdminEpoch;page=galleryPage;
+ galleryRelease();galleryPath=path;galleryDirty=true;galleryStatus="";galleryEpoch=sdAdminEpoch;galleryFull=false;galleryTurn=galleryZoom=0;galleryPanX=galleryPanY=0;page=galleryPage;
 }
 static void galleryPrepare(){
  if(!storageMounted||galleryEpoch!=sdAdminEpoch){galleryRelease();galleryDirty=false;galleryStatus="SD changed - reopen image";return;}
@@ -1174,33 +1178,115 @@ static void galleryPrepare(){
  f.close();
  galleryBytes=size;
  if(read!=size||!galleryDimensions(data,size,kind,galleryWidth,galleryHeight)){free(data);galleryStatus="Invalid or unsupported image";return;}
- float scale=min(float(galleryW)/galleryWidth,float(galleryH)/galleryHeight);scale=min(1.0f,scale);
- int iw=max(1,int(galleryWidth*scale)),ih=max(1,int(galleryHeight*scale));
+ // Source at native resolution: max 4 MiB; compressed input max 2 MiB.
  galleryCanvas.setColorDepth(16);galleryCanvas.setPsram(true);
- if(!galleryCanvas.createSprite(galleryW,galleryH)){free(data);galleryStatus="Image buffer unavailable";return;}
+ if(!galleryCanvas.createSprite(galleryWidth,galleryHeight)){free(data);galleryStatus="Image buffer unavailable";return;}
  galleryCanvas.fillSprite(TFT_WHITE);
- int x=(galleryW-iw)/2,y=(galleryH-ih)/2;
+ int iw=galleryWidth,ih=galleryHeight;
  bool ok=false;
- if(kind==1)ok=galleryCanvas.drawJpg(data,size,x,y,iw,ih,0,0,scale,scale);
- else if(kind==2)ok=galleryCanvas.drawPng(data,size,x,y,iw,ih,0,0,scale,scale);
- else if(kind==3)ok=galleryCanvas.drawBmp(data,size,x,y,iw,ih,0,0,scale,scale);
- else if(kind==4)ok=galleryCanvas.drawQoi(data,size,x,y,iw,ih,0,0,scale,scale);
+ if(kind==1)ok=galleryCanvas.drawJpg(data,size,0,0,iw,ih,0,0,1.0f,1.0f);
+ else if(kind==2)ok=galleryCanvas.drawPng(data,size,0,0,iw,ih,0,0,1.0f,1.0f);
+ else if(kind==3)ok=galleryCanvas.drawBmp(data,size,0,0,iw,ih,0,0,1.0f,1.0f);
+ else if(kind==4)ok=galleryCanvas.drawQoi(data,size,0,0,iw,ih,0,0,1.0f,1.0f);
  free(data);
  if(!ok){galleryRelease();galleryStatus="Decode failed";return;}
- galleryReady=true;galleryStatus="OK";
+ galleryCanvas.setPivot(float(galleryWidth)/2.0f,float(galleryHeight)/2.0f);
+ galleryReady=true;galleryViewDirty=true;galleryStatus="OK";
  Serial.printf("MP_GALLERY_RESULT=OK,%lu,%lu,%lu\n",(unsigned long)galleryWidth,(unsigned long)galleryHeight,(unsigned long)galleryBytes);
 }
 static Rect galleryHomeButton(){return {190,H-46,155,36};}
-static Rect galleryBack(){return {24,440,160,36};}
 static Rect galleryOpenButton(){return {470,420,210,36};}
+static Rect galleryControl(unsigned i){return {24+int(i)*114,440,108,36};}
+static Rect galleryPanButton(unsigned i){return {648+int(i)*70,78,64,28};}
+static void galleryFit(){galleryZoom=0;galleryPanX=galleryPanY=0;galleryViewDirty=true;}
+static void galleryViewport(){
+ if(!galleryReady||!galleryViewDirty)return;
+ galleryViewDirty=false;galleryFrameReady=false;
+ int vw=galleryFull?W:galleryW,vh=galleryFull?H:galleryH;
+ if(galleryFrame.width()!=vw||galleryFrame.height()!=vh||!galleryFrame.getBuffer()){
+  galleryFrame.deleteSprite();galleryFrame.setColorDepth(16);galleryFrame.setPsram(true);
+  if(!galleryFrame.createSprite(vw,vh)){galleryStatus="Image buffer unavailable";galleryFull=false;return;}
+ }
+ float rw=(galleryTurn&1)?galleryHeight:galleryWidth,rh=(galleryTurn&1)?galleryWidth:galleryHeight;
+ float scale=min(float(vw)/rw,float(vh)/rh)*galleryZooms[galleryZoom];
+ float maxX=max(0.0f,(rw*scale-vw)/2.0f),maxY=max(0.0f,(rh*scale-vh)/2.0f);
+ galleryPanX=constrain(galleryPanX,-maxX,maxX);galleryPanY=constrain(galleryPanY,-maxY,maxY);
+ galleryFrame.fillSprite(TFT_WHITE);
+ galleryCanvas.pushRotateZoom(&galleryFrame,float(vw)/2+galleryPanX,float(vh)/2+galleryPanY,90.0f*galleryTurn,scale,scale);
+ galleryFrameReady=true;galleryStatus="OK";
+}
+static int galleryNameCompare(const String& a,const String& b){
+ String al=a,bl=b;al.toLowerCase();bl.toLowerCase();
+ int c=al.compareTo(bl);return c?c:a.compareTo(b);
+}
+// Bounded single directory scan, no recursive search. Never touch unsupported
+// suffixes. Refuse incomplete scans instead of silently omitting entries.
+static bool galleryAdjacent(int direction){
+ if(!storageMounted||!storageVerified||usbPutActive||sdUploadSeen||rebootAt)return false;
+ String parent=sdParent(galleryPath),current=galleryPath.substring(galleryPath.lastIndexOf('/')+1);
+ File dir=SD.open(parent,FILE_READ);if(!dir||!dir.isDirectory()){dir.close();return false;}
+ String candidate,edge;unsigned scanned=0;bool limited=false;
+ while(true){
+  File f=dir.openNextFile();if(!f)break;
+  if(scanned++>=filesScanMax){f.close();limited=true;break;}
+  String name=f.name();int slash=name.lastIndexOf('/');if(slash>=0)name=name.substring(slash+1);
+  bool supported=!f.isDirectory()&&galleryFormat(name)&&sdPathValid(sdJoin(parent,name));f.close();
+  if(supported&&name!=current){
+   int c=galleryNameCompare(name,current);
+   if(!edge.length()||direction*galleryNameCompare(name,edge)<0)edge=name;
+   if(direction*c>0&&(!candidate.length()||direction*galleryNameCompare(name,candidate)<0))candidate=name;
+  }
+  if(scanned%16==0)delay(1);
+ }
+ dir.close();
+ if(limited){galleryStatus="SCAN LIMITED: 512 entries / invalid names";return false;}
+ if(!candidate.length())candidate=edge;
+ if(!candidate.length())return false;
+ bool full=galleryFull;galleryOpen(sdJoin(parent,candidate));galleryFull=full;return true;
+}
+static void galleryToggleFull(){if(galleryFrameReady){galleryFull=!galleryFull;galleryPanX=galleryPanY=0;galleryViewDirty=true;}}
+static void galleryBackToFiles(){
+ // Return to the current image's directory, not a stale prior file detail.
+ filesPath=sdParent(galleryPath);filesReset();galleryFull=false;page=filesPage;
+}
+static bool galleryTouch(int x,int y){
+ if(galleryFull){galleryFull=false;galleryViewDirty=true;return true;}
+ for(unsigned i=0;i<8;i++)if(galleryControl(i).contains(x,y)){
+  if(i==0)galleryBackToFiles();
+  else if(i==1||i==2)galleryAdjacent(i==1?-1:1);
+  else if(galleryReady){
+   if(i==3){galleryTurn=(galleryTurn+1)%4;galleryPanX=galleryPanY=0;galleryViewDirty=true;}
+   else if(i==4&&galleryZoom){galleryZoom--;galleryViewDirty=true;}
+   else if(i==5&&galleryZoom<4){galleryZoom++;galleryViewDirty=true;}
+   else if(i==6)galleryFit();
+   else if(i==7)galleryToggleFull();
+  }
+  return true;
+ }
+ if(galleryReady&&galleryZoom){
+  for(unsigned i=0;i<4;i++)if(galleryPanButton(i).contains(x,y)){
+   if(i==0)galleryPanX+=galleryW/4.0f;
+   if(i==1)galleryPanX-=galleryW/4.0f;
+   if(i==2)galleryPanY+=galleryH/4.0f;
+   if(i==3)galleryPanY-=galleryH/4.0f;
+   galleryViewDirty=true;return true;
+  }
+  if(Rect{24,108,galleryW,galleryH}.contains(x,y)){
+   galleryPanX+=(galleryW/2.0f-(x-24));galleryPanY+=(galleryH/2.0f-(y-108));galleryViewDirty=true;return true;
+  }
+ }
+ return false;
+}
 static void galleryScreen(){
  textAt("GALLERY",24,82,3);
- textAt(filesShort(galleryPath,95),230,88,1);
- if(galleryReady)galleryCanvas.pushSprite(24,108);
+ textAt(filesShort(galleryPath,67),180,82,1);
+ if(galleryWidth&&galleryHeight)textAt(String(galleryWidth)+" x "+String(galleryHeight)+" | "+String(galleryBytes)+" B | "+String(galleryTurn*90)+" deg | "+String(galleryZooms[galleryZoom],1)+"x FIT",180,96,1);
+ if(galleryFrameReady)galleryFrame.pushSprite(24,108);
  else textAt(tr(galleryStatus.c_str()),24,190,3);
- // bottom row is below the sprite.
- button(galleryBack(),tr("BACK"));
- if(galleryWidth&&galleryHeight)textAt(String(galleryWidth)+" x "+String(galleryHeight)+" | "+String(galleryBytes)+" B",230,453,2);
+ if(galleryFrameReady&&galleryStatus!="OK")textAt(tr(galleryStatus.c_str()),24,414,1);
+ const char* labels[]={tr("BACK"),tr("PREV"),tr("NEXT"),"90 deg","-","+","FIT","FULL"};
+ for(unsigned i=0;i<8;i++)if(i<3||galleryReady)button(galleryControl(i),labels[i]);
+ if(galleryReady&&galleryZoom){const char* arrows[]={"<",">","^","v"};for(unsigned i=0;i<4;i++)button(galleryPanButton(i),arrows[i]);}
 }
 
 static void filesScreen(){
@@ -1346,7 +1432,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.4.0 - UI preview");
+    infoRow(195,tr("Firmware"),"0.4.1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1377,7 +1463,7 @@ static void collectFocus(){
  focusCount=0;auto add=[](Rect r){if(focusCount<56)focusRects[focusCount++]=r;};
  if(setupActive){add(homeRect());return;}
  if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());add(galleryHomeButton());}
- else if(page==galleryPage){add(galleryBack());}
+ else if(page==galleryPage){if(galleryFull){focus=-1;return;}for(unsigned i=0;i<8;i++)if(i<3||galleryReady)add(galleryControl(i));if(galleryReady&&galleryZoom)for(unsigned i=0;i<4;i++)add(galleryPanButton(i));}
  else if(page==filesPage){
   if(faMode==2){for(int i=0;i<4;i++)add(faMenuButton(i));}
   else if(faMode==3){for(int i=0;i<40;i++)add(faKey(i));for(int i=0;i<5;i++)add(faBottom(i));}
@@ -1416,9 +1502,10 @@ void draw(){
   auto& d=M5.Display;
   W=d.width(); H=d.height();
   if(!setupActive&&page==filesPage){if(faMode<2)filesPrepare();else if(!storageMounted){filesReset();filesPrepare();}}
-  if(!setupActive&&page==galleryPage)galleryPrepare();else if(galleryReady)galleryRelease();
+  if(!setupActive&&page==galleryPage){galleryPrepare();if(!galleryReady)galleryFull=false;galleryViewport();}else if(galleryReady||galleryFrameReady)galleryRelease();
   d.startWrite();
   d.fillScreen(TFT_WHITE);
+  if(!setupActive&&page==galleryPage&&galleryFull&&galleryFrameReady){galleryFrame.pushSprite(0,0);focus=-1;collectFocus();d.endWrite();return;}
   uiLang=globalLang();drawHeader();
   if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else if(page==galleryPage)galleryScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
   uiLang=globalLang();
@@ -1427,7 +1514,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");}
   if(!setupActive&&!(page==filesPage&&faMode>=2)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.4.0 | 180 deg":"v0.4.0 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.4.1 | 180 deg":"v0.4.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -1482,6 +1569,7 @@ static void stopSetup(){
 }
 static void activateAt(int x,int y){
  if(setupActive){if(homeRect().contains(x,y)&&!rebootAt)stopSetup();return;}
+ if(page==galleryPage&&galleryFull){galleryTouch(x,y);focus=-1;draw();return;}
  if(page==filesPage&&faMode>=2){if(homeRect().contains(x,y)){filesReset();page=0;focus=-1;draw();}else if(faTouch(x,y)){focus=-1;draw();}return;}
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
  else if(refreshRect().contains(x,y)){if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}draw();}
@@ -1489,7 +1577,7 @@ static void activateAt(int x,int y){
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
  else if(page==4&&radarTouch(x,y)){focus=-1;draw();}
- else if(page==galleryPage&&galleryBack().contains(x,y)){page=filesPage;focus=-1;draw();}
+ else if(page==galleryPage&&galleryTouch(x,y)){focus=-1;draw();}
  else if(!page&&galleryHomeButton().contains(x,y)){page=filesPage;filesEnter();filesPath="/multipanel/images";focus=-1;draw();}
  else if(page==filesPage&&filesTouch(x,y)){focus=-1;draw();}
  else if(!page&&filesHomeButton().contains(x,y)){page=filesPage;filesEnter();focus=-1;draw();}
@@ -1561,14 +1649,15 @@ void loop(){
   static uint32_t bStart=0;static bool bDown=false,bLong=false;
   if(M5.BtnB.wasPressed()){bStart=millis();bDown=true;bLong=false;}
   if(bDown&&M5.BtnB.isPressed()&&!bLong&&millis()-bStart>=800){bLong=true;if(setupActive){if(!rebootAt)stopSetup();}else{page=0;focus=-1;draw();}}
-  if(M5.BtnB.wasReleased()&&bDown){bDown=false;if(!bLong){if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];activateAt(r.x+r.w/2,r.y+r.h/2);}else{focus=0;draw();}}}
+  if(M5.BtnB.wasReleased()&&bDown){bDown=false;if(!bLong){if(page==galleryPage&&galleryFull){galleryToggleFull();focus=-1;draw();}else if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];activateAt(r.x+r.w/2,r.y+r.h/2);}else{focus=0;draw();}}}
   int delta=M5.BtnA.wasPressed()?-1:(M5.BtnC.wasPressed()?1:0);
   if(rotation==3)delta=-delta;
-  if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
+  if(delta&&page==galleryPage&&galleryFull){if(galleryAdjacent(delta)){focus=-1;draw();}}
+  else if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
   if(!setupActive&&page==filesPage&&faMode>=2&&(!storageMounted||faEpoch!=sdAdminEpoch)&&faMode!=5){filesReset();focus=-1;draw();}
   if(!setupActive&&page==galleryPage&&galleryReady&&(!storageMounted||galleryEpoch!=sdAdminEpoch)){focus=-1;draw();}
   if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
-  if(!rebootAt&&!sdUploadSeen&&!usbPutActive)panelClockPoll();
+  if(!rebootAt&&!sdUploadSeen&&!usbPutActive&&!(page==galleryPage&&galleryFull))panelClockPoll();
   delay(30);
 }
