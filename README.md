@@ -11,3 +11,9 @@ Modular ESP32 e-paper dashboard for M5Stack M5Paper v1.1 — METEO, NETWORK, APR
 0.1 SYSTEM · 0.2 METEO · 0.3 NETWORK · 0.4 APRS · 0.5 SENSOR · 0.6 HA · 0.7 RADIO · 0.8 POWER · 0.9 integration · 1.0 stable.
 
 Windows-first USB development; OTA planned. Documentation, Wiki and GitHub Pages in English and Polish. Never publish credentials or factory flash backups.
+
+## Shared tools / Wspólne narzędzia
+
+[MultiPanel Tools](https://github.com/sp7uto/multipanel-tools) · [Portal (after Pages activation)](https://sp7uto.github.io/multipanel-tools/) · [Wiki](https://github.com/sp7uto/multipanel-tools/wiki)
+
+Development preview. Existing installer remains unchanged. / Wersja rozwojowa. Dotychczasowy instalator bez zmian.
