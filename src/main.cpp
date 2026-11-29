@@ -63,9 +63,20 @@ static void saveLocale(){
  record.toCharArray(localeConfig,sizeof(localeConfig));localeRedraw=true;
  server.sendHeader("Location","/");server.send(303,"text/plain","");
 }
+static void aprsDiagnostics(){
+ if(!setupAuthorized())return;
+ AprsCounters c=aprsCounters();
+ String detail;unsigned freshCount=0,localCount=0,watchedCount=0;
+ if(aprsConfigLock){xSemaphoreTake(aprsConfigLock,portMAX_DELAY);detail=historyError;for(auto p:aprsStations)if(aprsFresh(p)&&aprsGeo(p)){freshCount++;if(aprsEligible(p))localCount++;if(aprsWatchIndex(p.call)>=0)watchedCount++;}xSemaphoreGive(aprsConfigLock);}
+ String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>APRS diagnostics</title><style>body{font:16px system-ui;max-width:740px;margin:24px auto;padding:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>APRS diagnostics / Diagnostyka</h1><p><a href='/'>SETUP</a> | <a href='/aprs'>Refresh / Odswiez</a></p><pre>";
+ h+="APRS-IS="+String(aprsOnline.load()?"ONLINE":"OFFLINE")+"\nRX="+String(c.rx)+"\nPOS="+String(c.pos)+"\nOK="+String(c.ok)+"\nFIL="+String(c.fil)+"\nCACHE_FRESH="+String(freshCount)+"\nLOCAL="+String(localCount)+"\nWATCHED="+String(watchedCount);
+ h+="\n\nAPI_STATUS="+String(aprsHistoryStatus.load())+"\nAPI_HTTP="+String(historyHttp.load())+"\nAPI_TRANSPORT="+String(historyTransport.load())+"\nAPI_ATTEMPTS="+String(historyAttempts.load())+"\nAPI_BYTES="+String(historyBytes.load())+"\nAPI_ROWS="+String(historyRows.load())+"\nAPI_AGE_REJECTED="+String(historyOldRows.load())+"\nAPI_POSITIONS="+String(aprsHistoryCount.load())+"\nAPI_ERROR="+esc(detail)+"\nUTC_EPOCH="+String((unsigned long)time(nullptr))+"\nFREE_HEAP="+String(ESP.getFreeHeap());
+ h+="\nRADIUS_KM="+String(aprsRadius,0)+"\nALL_TYPES="+String(aprsAll?1:0)+"</pre></html>";
+ server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
+}
 static void setupForm(){
  if(!setupAuthorized())return;
- String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel Setup</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>MultiPanel SETUP</h1>";
+ String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel Setup</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>MultiPanel SETUP</h1><p><a href='/aprs'>APRS diagnostics / Diagnostyka APRS</a></p>";
  h+="<form method=post action=/language><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+webTr("Language / Język","Język / Language")+"</legend><label>"+webTr("Global language","Język globalny")+langSelect("lg",localeConfig[0],false)+"</label>";
  const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER"};
  for(int i=0;i<8;i++)h+="<label>"+String(ids[i])+langSelect("lm"+String(i),localeConfig[i+1],true)+"</label>";
@@ -212,8 +223,9 @@ static void radarScreen(){
  if(!ssid.length()){textAt(tr("Configure Wi-Fi in SYSTEM > SETUP"),35,125,2);}
  else if(!aprsCall.length()){textAt(tr("Set APRS login in SYSTEM > SETUP"),35,125,2);}
  else textAt(String(aprsRadius,0)+" km | "+String(shownCount)+tr(" local | age <= 30 min"),35,125,2);
- textAt("RX "+String(aprsRx.load())+" POS "+String(aprsPositions.load())+" OK "+String(aprsAccepted.load())+" FIL "+String(aprsRejected.load()),520,125,2);
- textAt("API "+String(aprsHistoryStatus.load())+" / "+String(aprsHistoryCount.load()),690,151,1);
+ AprsCounters counts=aprsCounters();
+ textAt("RX "+String(counts.rx)+" POS "+String(counts.pos)+" OK "+String(counts.ok)+" FIL "+String(counts.fil),520,125,2);
+ textAt("API "+String(aprsHistoryStatus.load())+" / "+String(aprsHistoryCount.load()),520,144,2);
  if(radarMode==0){
    const int cx=238,cy=317,rr=146;
    for(int r=rr/3;r<=rr;r+=rr/3)d.drawCircle(cx,cy,r,TFT_BLACK);
@@ -221,8 +233,8 @@ static void radarScreen(){
    textAt("N",cx-5,153,2);textAt("S",cx-5,469,2);textAt(tr("W"),cx-rr-19,cy-7,2);textAt(tr("E"),cx+rr+8,cy-7,2);
    d.fillCircle(cx,cy,4,TFT_BLACK);
    for(int j=0;j<shownCount;j++){const auto& p=displayed[shownSlots[j]];float a=p.bearing*DEG_TO_RAD, r=rr*min(1.0f,p.km/aprsRadius);stationIcon(p,cx+int(r*sinf(a)),cy-int(r*cosf(a)));}
-   textAt(tr("NEAREST STATIONS"),435,158,3);
-   if(!shownCount)textAt(aprsOnline.load()?tr("No fresh mobile stations"):tr("Awaiting connection"),435,205,2);
+   textAt(tr("NEAREST STATIONS"),435,170,3);
+   if(!shownCount)textAt(aprsOnline.load()?tr("No fresh local stations"):tr("Awaiting connection"),435,205,2);
    for(int j=0;j<min(shownCount,6);j++){auto& p=displayed[shownSlots[j]];int y=199+j*43;stationIcon(p,447,y+10);textAt(String(p.call)+(p.history?" [H]":""),470,y,2);textAt(metric(p.km," km",1),670,y,2);textAt(metric(p.bearing," deg"),800,y,2);d.drawFastHLine(435,y+29,495,TFT_BLACK);}
  }else if(radarMode==1){
    for(int i=0;i<3;i++){int y=161+i*100;auto& p=displayed[i];d.drawRoundRect(26,y,908,88,8,TFT_BLACK);textAt(aprsWatch[i].length()?aprsWatch[i]:tr("Not set"),48,y+12,3);
@@ -257,7 +269,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.1.7 - UI preview");
+    infoRow(195,tr("Firmware"),"0.1.8 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -325,7 +337,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.1.7 | 180 deg":"v0.1.7 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.1.8 | 180 deg":"v0.1.8 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -415,9 +427,10 @@ void setup(){
   prepareSetupPassword();newSetupNonce();
   server.on("/",HTTP_GET,setupForm);
   server.on("/save",HTTP_POST,saveSetup);
+  server.on("/aprs",HTTP_GET,aprsDiagnostics);
   server.on("/language",HTTP_POST,saveLocale);
   aprsConfigLock=xSemaphoreCreateMutex();
-  if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr);}
+  if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}
   draw();
   Serial.printf("MULTIPANEL_UI_READY width=%d height=%d\n",W,H);
 }

@@ -35,7 +35,7 @@ static bool historyRow(JsonObjectConst row,const String& exact){
  if(!aprsValidCall(String(call))||(exact.length()&&exact!=call))return false;
  if(!row["latitude"].is<float>()||!row["longitude"].is<float>())return false;
  int64_t stamp=historyEpoch(row["lastHeardAt"]),now=time(nullptr);
- if(stamp<=0||stamp>now||now-stamp>1800)return false;
+ if(stamp<=0||stamp>now||now-stamp>1800){historyOldRows.fetch_add(1);return false;}
  AprsStation p;p.lat=row["latitude"].as<float>();p.lon=row["longitude"].as<float>();
  if(!aprsGeo(p))return false;
  strlcpy(p.call,call,sizeof(p.call));p.history=true;p.seen=millis();p.ageOffset=uint32_t(now-stamp)*1000;
@@ -51,7 +51,11 @@ static bool historyRow(JsonObjectConst row,const String& exact){
  // Speed unit is not specified in the public Station schema; retain unknown until verified.
  aprsStore(p);return true;
 }
+static void historySetError(const String& error){
+ xSemaphoreTake(aprsConfigLock,portMAX_DELAY);historyError=error.substring(0,240);xSemaphoreGive(aprsConfigLock);
+}
 static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* watch){
+ historyAttempts.fetch_add(1);historyLastAt=millis();historyBytes=0;historyRows=0;historyOldRows=0;historyHttp=0;historyTransport=0;aprsHistoryCount=0;historySetError("");
  float dy=radius/110.5f,dx=radius/(110.5f*max(0.01f,cosf(lat*DEG_TO_RAD)));
  float north=min(90.0f,lat+dy),south=max(-90.0f,lat-dy),east=lon+dx,west=lon-dx;
  if(east>180||west< -180){east=180;west=-180;}
@@ -62,17 +66,21 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  StaticJsonDocument<2048> request;request["query"]=query;String body;serializeJson(request,body);
  HistoryBuffer response;response.data.reserve(8192);
  esp_http_client_config_t cfg={};cfg.url="https://openaprs.ai/api/graphql";cfg.timeout_ms=8000;cfg.crt_bundle_attach=arduino_esp_crt_bundle_attach;cfg.disable_auto_redirect=true;cfg.event_handler=historyEvent;cfg.user_data=&response;
- esp_http_client_handle_t client=esp_http_client_init(&cfg);if(!client)return -1;
+ esp_http_client_handle_t client=esp_http_client_init(&cfg);if(!client){historySetError("HTTP client allocation failed");return -1;}
  esp_http_client_set_method(client,HTTP_METHOD_POST);esp_http_client_set_header(client,"Content-Type","application/json");esp_http_client_set_header(client,"Accept","application/json");esp_http_client_set_post_field(client,body.c_str(),body.length());
  esp_err_t err=esp_http_client_perform(client);int status=esp_http_client_get_status_code(client);esp_http_client_cleanup(client);
- if(err!=ESP_OK||response.overflow)return -2;if(status!=200)return status;
- DynamicJsonDocument doc(24576);if(deserializeJson(doc,response.data))return -3;
- if(!doc["data"]["local"].is<JsonArrayConst>())return -4;
+ historyHttp=status;historyTransport=int(err);historyBytes=response.data.length();
+ if(err!=ESP_OK||response.overflow){historySetError(response.overflow?"Response exceeds limit":esp_err_to_name(err));return -2;}
+ if(status!=200){historySetError("HTTP "+String(status));return status;}
+ DynamicJsonDocument doc(24576);auto jsonError=deserializeJson(doc,response.data);
+ if(jsonError){historySetError(jsonError.c_str());return -3;}
+ if(doc["errors"].is<JsonArrayConst>()){const char* message=doc["errors"][0]["message"]|"GraphQL error";historySetError(message);}
+ if(!doc["data"]["local"].is<JsonArrayConst>()){if(!doc["errors"].is<JsonArrayConst>())historySetError("Missing data.local");return -4;}
  xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
  if(gen!=aprsGeneration.load()||aprsPause.load()){xSemaphoreGive(aprsConfigLock);return -5;}
  uint32_t count=0;
- for(JsonObjectConst row:doc["data"]["local"].as<JsonArrayConst>())if(historyRow(row,""))count++;
- for(int i=0;i<3;i++)if(watch[i].length())for(JsonObjectConst row:doc["data"]["w"+String(i)].as<JsonArrayConst>())if(historyRow(row,watch[i]))count++;
+ for(JsonObjectConst row:doc["data"]["local"].as<JsonArrayConst>()){historyRows.fetch_add(1);if(historyRow(row,""))count++;}
+ for(int i=0;i<3;i++)if(watch[i].length())for(JsonObjectConst row:doc["data"]["w"+String(i)].as<JsonArrayConst>()){historyRows.fetch_add(1);if(historyRow(row,watch[i]))count++;}
  aprsHistoryCount=count;xSemaphoreGive(aprsConfigLock);return doc["errors"].is<JsonArrayConst>()?206:200;
 }
 static void aprsHistoryWorker(void*){
@@ -88,7 +96,7 @@ static void aprsHistoryWorker(void*){
    float lat,lon,rad;String watch[3];bool enabled;
    xSemaphoreTake(aprsConfigLock,portMAX_DELAY);lat=aprsLat;lon=aprsLon;rad=aprsRadius;enabled=aprsValidCall(aprsCall);for(int i=0;i<3;i++)watch[i]=aprsWatch[i];gen=aprsGeneration.load();xSemaphoreGive(aprsConfigLock);
    online=true;done=gen;last=now;
-   if(enabled){int status=historyFetch(gen,lat,lon,rad,watch);aprsHistoryStatus=status;aprsRevision.fetch_add(1);}
+   if(enabled){aprsHistoryStatus=-8;int status=historyFetch(gen,lat,lon,rad,watch);aprsHistoryStatus=status;aprsRevision.fetch_add(1);}
   }
   vTaskDelay(pdMS_TO_TICKS(1000));
  }

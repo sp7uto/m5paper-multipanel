@@ -14,6 +14,9 @@ struct AprsStation {char call[16]={};float lat=0,lon=0,km=0,bearing=0,speed=NAN,
 static AprsStation aprsStations[64];
 static std::atomic<uint32_t> aprsGeneration(1),aprsHistoryCount(0);
 static std::atomic<int> aprsHistoryStatus(0);
+static std::atomic<uint32_t> historyAttempts(0),historyBytes(0),historyRows(0),historyOldRows(0),historyLastAt(0);
+static std::atomic<int> historyHttp(0),historyTransport(0);
+static String historyError;
 static uint32_t aprsAge(const AprsStation& p){return millis()-p.seen+p.ageOffset;}
 static bool aprsFresh(const AprsStation& p){return p.call[0]&&aprsAge(p)<=1800000UL;}
 static portMUX_TYPE aprsMux=portMUX_INITIALIZER_UNLOCKED;
@@ -89,6 +92,11 @@ static void aprsPacket(const String& packet){
  if(aprsWatchIndex(p.call)>=0||aprsEligible(p))aprsAccepted.fetch_add(1);else aprsRejected.fetch_add(1);
  aprsStore(p);
 }
+struct AprsCounters {uint32_t rx=0,pos=0,ok=0,fil=0;};
+static AprsCounters aprsCounters(){
+ AprsCounters c;if(!aprsConfigLock)return c;
+ xSemaphoreTake(aprsConfigLock,portMAX_DELAY);c.rx=aprsRx.load();c.pos=aprsPositions.load();c.ok=aprsAccepted.load();c.fil=aprsRejected.load();xSemaphoreGive(aprsConfigLock);return c;
+}
 static void aprsSnapshot(AprsStation* out){
  if(!aprsConfigLock)return;
  xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
@@ -114,7 +122,7 @@ static void aprsWorker(void*){
    aprsOnline=false;if(last&&millis()-last<15000){vTaskDelay(pdMS_TO_TICKS(500));continue;}last=millis();
    if(client.connect("euro.aprs2.net",14580,4000)){
     xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
-    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.1.7 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
+    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.1.8 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
     String buddies;for(int i=0;i<3;i++)if(aprsWatch[i].length())buddies+="/"+aprsWatch[i];
     if(buddies.length())login+=" b"+buddies;
     xSemaphoreGive(aprsConfigLock);
