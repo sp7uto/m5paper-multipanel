@@ -18,6 +18,7 @@
 #include "reader_epub.h"
 #include "reader_touch.h"
 #include "reader_label.h"
+#include "reader_tools.h"
 
 Preferences prefs;
 WebServer server(80);
@@ -692,7 +693,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.2.2");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.3");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1317,6 +1318,12 @@ static mp_epub::Navigation* readerNavigation=nullptr;
 static unsigned readerNavMode=0,readerTocStart=0; // 1 GO TO, 2 TOC, 3 percent, 4 position
 static uint32_t readerJumpBack[32];static unsigned readerJumpCount=0;
 static String readerDigits;
+static mp_reader_tools::Marks readerMarks;
+static mp_reader_tools::Results readerHits;
+static bool readerMarksWritable=false,readerSearched=false;
+static unsigned readerListStart=0,readerDeleteIndex=0;
+static uint32_t readerSearchOrigin=0;
+static String readerQuery,readerToolStatus;
 static bool readerFullProgress=false,readerProgressDirty=false;
 static uint8_t readerProgressMode=0; // 0 book+chapter, 1 book, 2 position, 3 off
 static uint8_t readerIdentity[32];
@@ -1380,6 +1387,7 @@ static void readerSavePosition(){
 static void readerRelease(){
  readerSavePosition();readerSavePrefs();readerFrame.deleteSprite();if(readerData)free(readerData);readerData=nullptr;
  if(readerNavigation)free(readerNavigation);readerNavigation=nullptr;readerNavMode=readerTocStart=readerJumpCount=0;readerDigits="";
+ readerMarks.count=0;readerMarksWritable=false;readerHits.count=0;readerHits.more=false;readerSearched=false;readerQuery="";readerToolStatus="";readerListStart=0;
  readerReady=readerFrameReady=false;readerLayoutDirty=true;readerFull=readerSettings=false;
 }
 static uint32_t readerDecode(uint32_t& at,uint32_t end){
@@ -1395,6 +1403,36 @@ static uint32_t readerDecode(uint32_t& at,uint32_t end){
  if(cp<mincp||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))return 0xffffffff;return cp;
 }
 static bool readerBoundary(uint32_t p){return p>=readerFirst&&p<readerLength&&(readerData[p]&0xc0)!=0x80;}
+
+static void readerLoadMarks(){
+ mp_reader_tools::init(readerMarks,readerIdentity);readerMarksWritable=true;
+ Preferences n;if(!n.begin("mp_marks",true))return;
+ if(n.isKey(readerKey.c_str())){
+  mp_reader_tools::Marks m;
+  if(n.getBytesLength(readerKey.c_str())!=sizeof(m)||n.getBytes(readerKey.c_str(),&m,sizeof(m))!=sizeof(m)||
+     !mp_reader_tools::valid(m,readerIdentity,readerBoundary)){
+   readerMarksWritable=false;readerToolStatus="MARK DATA INVALID";Serial.println("MP_READER_MARK_LOAD_ERROR");
+  }else readerMarks=m;
+ }
+ n.end();
+}
+static bool readerStoreMarks(const mp_reader_tools::Marks& candidate){
+ if(!readerMarksWritable)return false;
+ Preferences n;if(!n.begin("mp_marks",false)){readerToolStatus="SAVE ERROR";return false;}
+ // Prevent overwriting a different/corrupt record, including hash-key collision.
+ bool ok=true;
+ if(n.isKey(readerKey.c_str())){
+  mp_reader_tools::Marks old;
+  ok=n.getBytesLength(readerKey.c_str())==sizeof(old)&&n.getBytes(readerKey.c_str(),&old,sizeof(old))==sizeof(old)&&!memcmp(&old,&readerMarks,sizeof(old));
+ }
+ if(ok)ok=n.putBytes(readerKey.c_str(),&candidate,sizeof(candidate))==sizeof(candidate);
+ mp_reader_tools::Marks verify;
+ if(ok)ok=n.getBytesLength(readerKey.c_str())==sizeof(verify)&&n.getBytes(readerKey.c_str(),&verify,sizeof(verify))==sizeof(verify)&&!memcmp(&candidate,&verify,sizeof(verify));
+ n.end();
+ if(!ok){readerMarksWritable=false;readerToolStatus="SAVE ERROR - REOPEN";Serial.println("MP_READER_MARK_SAVE_ERROR");return false;}
+ readerMarks=candidate;return true;
+}
+
 static void readerRestore(){
  readerStart=readerFirst;Preferences n;
  if(!n.begin("mp_reader",true))return;
@@ -1439,7 +1477,7 @@ static void readerPrepare(){
  mbedtls_sha256_free(&ctx);
  if(result){readerRelease();readerStatus="Book identity failed";return;}
  char key[16];key[0]='b';const char* hex="0123456789abcdef";for(int i=0;i<7;i++){key[1+i*2]=hex[readerIdentity[i]>>4];key[2+i*2]=hex[readerIdentity[i]&15];}key[15]=0;readerKey=key;
- readerRestore();readerReady=true;readerLayoutDirty=true;readerLastSave=millis();readerStatus="OK";
+ readerRestore();readerLoadMarks();readerReady=true;readerLayoutDirty=true;readerLastSave=millis();readerStatus="OK";
  Serial.printf("MP_READER_OPEN=OK,%lu,%lu\n",(unsigned long)readerLength,(unsigned long)readerStart);
 }
 static const ReaderFont& readerFont(){return readerFonts[readerPrefs.family*7+readerPrefs.size];}
@@ -1489,6 +1527,13 @@ static int readerLinkAt(uint32_t offset){
  if(lo<readerNavigation->links){const auto& l=readerNavigation->link[lo];if(l.begin<=offset&&offset<l.end&&l.target!=UINT32_MAX)return int(lo);}
  return -1;
 }
+static bool readerMatchAt(uint32_t at){
+ if(!readerSearched||!readerHits.count)return false;
+ // Matches are sorted; fixed query length means end offsets nondecreasing.
+ unsigned lo=0,hi=readerHits.count;
+ while(lo<hi){unsigned mid=(lo+hi)/2;if(readerHits.hit[mid].end<=at)lo=mid+1;else hi=mid;}
+ return lo<readerHits.count&&readerHits.hit[lo].begin<=at;
+}
 static void readerDrawLine(const ReaderLine& line,int x,int y,int maxWidth){
  const ReaderFont& font=readerFont();
  int extra=readerPrefs.justify&&line.wrapped&&line.spaces>0?max(0,maxWidth-line.width):0,spaces=line.spaces;
@@ -1506,6 +1551,7 @@ static void readerDrawLine(const ReaderLine& line,int x,int y,int maxWidth){
   }
   int adv=readerAdvance(cp);
   if(readerLinkAt(before)>=0&&!readerSpace(cp))readerFrame.drawFastHLine(x,y+font.height-1,adv,TFT_BLACK);
+  if(readerMatchAt(before)&&!readerSpace(cp))readerFrame.drawFastHLine(x,y+font.height-3,adv,TFT_BLACK);
   x+=adv;
   if(readerSpace(cp)&&spaces){int share=extra/spaces;x+=share;extra-=share;spaces--;}
  }
@@ -1669,13 +1715,16 @@ static bool readerNavEnabled(int i){
  if(i==3)return readerChapterAt(readerStart)>0;
  if(i==4){int c=readerChapterAt(readerStart);return c>=0&&unsigned(c+1)<readerNavigation->chapters;}
  if(i==7)return readerJumpCount>0;
+ if(i==11)return readerMarksWritable;
+ if(i==14)return readerSearched&&mp_reader_tools::previous(readerHits,readerStart)>=0;
+ if(i==15)return readerSearched&&mp_reader_tools::next(readerHits,readerStart)>=0;
  return true;
 }
-static const char* readerNavLabels[]={"BEGINNING","END","TABLE OF CONTENTS","PREV CHAPTER","NEXT CHAPTER","PERCENT","POSITION","RETURN TO PLACE","PROGRESS","FULL PROGRESS","CLOSE"};
+static const char* readerNavLabels[]={"BEGINNING","END","TABLE OF CONTENTS","PREV CHAPTER","NEXT CHAPTER","PERCENT","POSITION","RETURN TO PLACE","PROGRESS","FULL PROGRESS","CLOSE","ADD BOOKMARK","BOOKMARKS","SEARCH","PREV MATCH","NEXT MATCH"};
 // TOC uses existing generated DejaVu Sans 20px Polish glyphs, independent
 // of book font preferences. Draw only inside the measured title rectangle.
-static void readerTocLabel(const char* label,int x,int y,int width,int height){
- const ReaderFont& font=readerFonts[1*7+1];
+static void readerTocLabel(const char* label,int x,int y,int width,int height,bool small=false,uint16_t color=TFT_BLACK){
+ const ReaderFont& font=readerFonts[1*7+(small?0:1)];
  const auto* bytes=reinterpret_cast<const uint8_t*>(label);
  uint32_t len=strlen(label);
  auto advance=[&](uint32_t cp){return int(font.glyph[readerGlyphIndex(cp)].width);};
@@ -1686,7 +1735,7 @@ static void readerTocLabel(const char* label,int x,int y,int width,int height){
    for(int col=0;col<g.width;){
     if(!(bits[row*stride+col/8]&(0x80>>(col%8)))){col++;continue;}
     int from=col++;while(col<g.width&&(bits[row*stride+col/8]&(0x80>>(col%8))))col++;
-    M5.Display.drawFastHLine(x+from,y+row,col-from,TFT_BLACK);
+    M5.Display.drawFastHLine(x+from,y+row,col-from,color);
    }
   }
   x+=g.width;
@@ -1696,10 +1745,155 @@ static void readerTocLabel(const char* label,int x,int y,int width,int height){
  if(fit.ellipsis)glyph(0x2026);
 }
 
+
+// Extra navigation modes: 5 bookmarks, 6 delete confirmation,
+// 7 query keyboard, 8 search results.
+static int readerToolRows(){return readerPortrait?14:6;}
+static Rect readerToolRow(int i){return {20,126+i*50,W-40,48};}
+static Rect readerMarkDelete(int i){Rect r=readerToolRow(i);return {r.x+r.w-82,r.y+5,77,38};}
+static Rect readerMarkOpen(int i){Rect r=readerToolRow(i);r.w-=88;return r;}
+static Rect readerToolBottom(int i){int step=(W-24)/5;return {12+i*step,H-98,step-4,36};}
+static Rect readerSearchKey(int i){int step=(W-30)/10;return {15+(i%10)*step,166+(i/10)*46,step-4,42};}
+static const char* const readerKeys[]={
+ "1","2","3","4","5","6","7","8","9","0",
+ "q","w","e","r","t","y","u","i","o","p",
+ "a","s","d","f","g","h","j","k","l","z",
+ "x","c","v","b","n","m","ą","ć","ę","ł",
+ "ń","ó","ś","ź","ż","-",".","'"
+};
+static constexpr unsigned readerKeyCount=sizeof(readerKeys)/sizeof(readerKeys[0]);
+static const char* readerSearchActions[]={"SPACE","DEL","CLEAR","FIND","BACK"};
+static void readerToolButton(Rect r,const char* label){
+ M5.Display.fillRoundRect(r.x,r.y,r.w,r.h,7,TFT_BLACK);
+ readerTocLabel(label,r.x+5,r.y+2,r.w-10,r.h-4,false,TFT_WHITE);
+}
+static String readerSnippet(uint32_t offset,bool context){
+ if(!readerReady||offset>=readerLength)return "";
+ uint32_t at=offset;
+ if(context)for(unsigned i=0;i<12&&at>readerFirst;i++){at--;while(at>readerFirst&&(readerData[at]&0xc0)==0x80)at--;}
+ String out;bool pending=false;
+ for(unsigned i=0;at<readerLength&&i<112;i++){
+  uint32_t before=at,cp=readerDecode(at,readerLength);
+  if(mp_reader_tools::space(cp)){pending=out.length()>0;continue;}
+  if(pending){out+=' ';pending=false;}
+  for(uint32_t q=before;q<at;q++)out+=char(readerData[q]);
+ }
+ return out;
+}
+static String readerToolMeta(uint32_t at){
+ String result=String(readerBookPct(at))+"%";
+ int c=readerChapterAt(at);
+ if(c>=0)result+=" | "+String(readerNavigation->chapter[c].label);
+ return result;
+}
+static void readerAddMark(){
+ auto m=readerMarks;int i=mp_reader_tools::add(m,readerStart);
+ if(i<0)readerToolStatus="BOOKMARK LIMIT";
+ else if(m.count==readerMarks.count)readerToolStatus="ALREADY SAVED";
+ else if(readerStoreMarks(m))readerToolStatus="SAVED";
+ readerNavMode=5;readerListStart=i<0?0:(unsigned(i)/readerToolRows())*readerToolRows();
+}
+static void readerRunSearch(){
+ mp_reader_tools::Pattern pattern;
+ if(!mp_reader_tools::prepare(pattern,reinterpret_cast<const uint8_t*>(readerQuery.c_str()),readerQuery.length())){readerToolStatus="ENTER 1-64 CHARACTERS";return;}
+ readerSearchOrigin=readerStart;
+ mp_reader_tools::find(readerData,readerFirst,readerLength,pattern,readerHits,[](){delay(1);});
+ readerSearched=true;readerListStart=0;readerNavMode=8;readerToolStatus="";readerLayoutDirty=true;
+ Serial.printf("MP_READER_SEARCH=%u,MORE=%d\n",readerHits.count,readerHits.more?1:0);
+}
+static void readerToolScreen(){
+ if(readerNavMode==6){
+  textAt("DELETE BOOKMARK?",24,82,3);
+  if(readerDeleteIndex<readerMarks.count){
+   uint32_t pos=readerMarks.offsets[readerDeleteIndex];String snippet=readerSnippet(pos,false),meta=readerToolMeta(pos);
+   readerTocLabel(snippet.c_str(),24,136,W-48,40);readerTocLabel(meta.c_str(),24,182,W-48,32,true);
+  }
+  textAt("Book text is not modified.",24,245,2);
+  readerToolButton(readerToolBottom(0),"CANCEL");readerToolButton(readerToolBottom(4),"DELETE");return;
+ }
+ if(readerNavMode==7){
+  textAt("SEARCH TEXT",24,82,3);
+  readerTocLabel(readerToolStatus.c_str(),24,108,W-48,24,true);
+  M5.Display.drawRect(20,134,W-40,30,TFT_BLACK);
+  readerTocLabel(readerQuery.c_str(),26,136,W-52,26);
+  for(unsigned i=0;i<readerKeyCount;i++)readerToolButton(readerSearchKey(i),readerKeys[i]);
+  for(int i=0;i<5;i++)readerToolButton(readerToolBottom(i),readerSearchActions[i]);return;
+ }
+ bool marks=readerNavMode==5;
+ textAt(marks?"BOOKMARKS":"SEARCH RESULTS",24,82,3);
+ unsigned count=marks?readerMarks.count:readerHits.count;
+ String total=String(count)+(!marks&&readerHits.more?"+":"");
+ textAt(total,W-90,86,2);
+ if(marks){String status=readerToolStatus;if(!readerMarksWritable&&!status.length())status="MARKS READ ONLY";readerTocLabel(status.c_str(),24,103,W-48,22,true);}
+ else readerTocLabel(readerQuery.c_str(),24,103,W-48,22,true);
+ if(!count)textAt(marks?"No bookmarks":"No matches",24,155,2);
+ for(int i=0;i<readerToolRows()&&readerListStart+i<count;i++){
+  unsigned index=readerListStart+i;uint32_t pos=marks?readerMarks.offsets[index]:readerHits.hit[index].begin;
+  Rect r=marks?readerMarkOpen(i):readerToolRow(i);
+  M5.Display.drawRect(r.x,r.y,r.w,r.h,TFT_BLACK);
+  String snippet=readerSnippet(pos,!marks),meta=readerToolMeta(pos);
+  readerTocLabel(snippet.c_str(),r.x+6,r.y+1,r.w-12,27);
+  readerTocLabel(meta.c_str(),r.x+6,r.y+28,r.w-12,18,true);
+  if(marks&&readerMarksWritable)readerToolButton(readerMarkDelete(i),"DEL");
+ }
+ if(readerListStart)readerToolButton(readerToolBottom(0),"PREV");
+ readerToolButton(readerToolBottom(1),"BACK");
+ if(!marks){readerToolButton(readerToolBottom(2),"NEW");readerToolButton(readerToolBottom(3),"ORIGIN");}
+ if(readerListStart+readerToolRows()<count)readerToolButton(readerToolBottom(4),"NEXT");
+}
+static bool readerToolTouch(int x,int y){
+ if(readerNavMode==6){
+  if(readerToolBottom(0).contains(x,y)){readerNavMode=5;return true;}
+  if(readerToolBottom(4).contains(x,y)){
+   auto m=readerMarks;
+   if(mp_reader_tools::remove(m,readerDeleteIndex)&&readerStoreMarks(m))readerToolStatus="DELETED";
+   if(readerListStart>=readerMarks.count&&readerListStart)readerListStart=((readerMarks.count?readerMarks.count-1:0)/readerToolRows())*readerToolRows();
+   readerNavMode=5;return true;
+  }return false;
+ }
+ if(readerNavMode==7){
+  for(unsigned i=0;i<readerKeyCount;i++)if(readerSearchKey(i).contains(x,y)){
+   if(readerQuery.length()+strlen(readerKeys[i])<=128){unsigned n=0;for(uint32_t at=0;at<readerQuery.length();n++)mp_reader_label::decode(reinterpret_cast<const uint8_t*>(readerQuery.c_str()),at,readerQuery.length());if(n<mp_reader_tools::QueryMax)readerQuery+=readerKeys[i];}
+   readerToolStatus="";return true;
+  }
+  for(int i=0;i<5;i++)if(readerToolBottom(i).contains(x,y)){
+   if(i==0){unsigned n=0;for(uint32_t at=0;at<readerQuery.length();n++)mp_reader_label::decode(reinterpret_cast<const uint8_t*>(readerQuery.c_str()),at,readerQuery.length());if(n<mp_reader_tools::QueryMax&&readerQuery.length()<128)readerQuery+=' ';}
+   else if(i==1&&readerQuery.length()){unsigned at=readerQuery.length()-1;while(at&&(uint8_t(readerQuery[at])&0xc0)==0x80)at--;readerQuery.remove(at);}
+   else if(i==2)readerQuery="";
+   else if(i==3){readerRunSearch();return true;}
+   else if(i==4){readerNavMode=1;}
+   readerToolStatus="";return true;
+  }return false;
+ }
+ bool marks=readerNavMode==5;unsigned count=marks?readerMarks.count:readerHits.count;
+ for(int i=0;i<readerToolRows()&&readerListStart+i<count;i++){
+  if(marks&&readerMarksWritable&&readerMarkDelete(i).contains(x,y)){readerDeleteIndex=readerListStart+i;readerNavMode=6;return true;}
+  if((marks?readerMarkOpen(i):readerToolRow(i)).contains(x,y)){readerJump(marks?readerMarks.offsets[readerListStart+i]:readerHits.hit[readerListStart+i].begin);return true;}
+ }
+ if(readerListStart&&readerToolBottom(0).contains(x,y)){readerListStart=readerListStart>=unsigned(readerToolRows())?readerListStart-readerToolRows():0;return true;}
+ if(readerToolBottom(1).contains(x,y)){readerNavMode=1;return true;}
+ if(!marks&&readerToolBottom(2).contains(x,y)){readerNavMode=7;readerToolStatus="";readerQuery="";readerHits.count=0;readerHits.more=false;readerSearched=false;readerLayoutDirty=true;return true;}
+ if(!marks&&readerToolBottom(3).contains(x,y)){readerJump(readerSearchOrigin,false);return true;}
+ if(readerListStart+readerToolRows()<count&&readerToolBottom(4).contains(x,y)){readerListStart+=readerToolRows();return true;}
+ return false;
+}
+static bool readerPageMarked(){
+ if(!readerReady||!readerFrameReady)return false;
+ for(unsigned i=0;i<readerMarks.count;i++)if(readerMarks.offsets[i]>=readerStart&&readerMarks.offsets[i]<readerEnd)return true;
+ return false;
+}
+static void readerMarkIcon(bool full){
+ if(!readerPageMarked())return;
+ int x=W-(full?8:20),y=full?0:77,w=full?7:12,h=full?8:18;
+ auto& d=M5.Display;d.fillRect(x,y,w,h,TFT_BLACK);
+ d.fillTriangle(x,y+h-1,x+w-1,y+h-1,x+w/2,y+h-1-h/3,TFT_WHITE);
+}
+
 static void readerNavScreen(){
+ if(readerNavMode>=5){readerToolScreen();return;}
  if(readerNavMode==1){
   textAt("GO TO",24,82,3);
-  for(int i=0;i<11;i++){
+  for(int i=0;i<16;i++){
    Rect r=readerNavButton(i);if(!readerNavEnabled(i))continue;
    String label=readerNavLabels[i];
    if(i==8)label+=": "+String(readerProgressMode==0?"BOTH":readerProgressMode==1?"BOOK":readerProgressMode==2?"POS":"OFF");
@@ -1726,8 +1920,9 @@ static void readerNavScreen(){
  }
 }
 static bool readerNavTouch(int x,int y){
+ if(readerNavMode>=5)return readerToolTouch(x,y);
  if(readerNavMode==1){
-  for(int i=0;i<11;i++)if(readerNavEnabled(i)&&readerNavButton(i).contains(x,y)){
+  for(int i=0;i<16;i++)if(readerNavEnabled(i)&&readerNavButton(i).contains(x,y)){
    int c=readerChapterAt(readerStart);
    switch(i){
     case 0:readerJump(readerFirst);break;case 1:readerJump(readerLastPage());break;
@@ -1739,6 +1934,10 @@ static bool readerNavTouch(int x,int y){
     case 8:readerProgressMode=(readerProgressMode+1)%4;readerProgressDirty=true;readerLayoutDirty=true;readerSavePrefs();break;
     case 9:readerFullProgress=!readerFullProgress;readerProgressDirty=true;readerLayoutDirty=true;readerSavePrefs();break;
     case 10:readerCloseNav();break;
+    case 11:readerAddMark();break;
+    case 12:readerNavMode=5;readerListStart=0;readerToolStatus="";break;
+    case 13:readerNavMode=readerSearched?8:7;readerListStart=0;readerToolStatus="";break;
+    case 14:case 15:{int match=i==14?mp_reader_tools::previous(readerHits,readerStart):mp_reader_tools::next(readerHits,readerStart);if(match>=0)readerJump(readerHits.hit[match].begin);break;}
    }return true;
   }
  }else if(readerNavMode==2){
@@ -1798,6 +1997,7 @@ static void readerScreen(){
  if(readerSettings){readerSettingsScreen();return;}
  textAt("READER",24,82,3);textAt(filesShort(readerPath,readerPortrait?54:86),180,88,1);
  if(readerFrameReady)readerFrame.pushSprite(0,96);else textAt(tr(readerStatus.c_str()),24,190,3);
+ readerMarkIcon(false);
  if(readerReady&&readerLength){
   readerProgressDraw(H-119);
   if(!readerPortrait)textAt(readerPrefs.automatic?"AUTO "+readerIntervalLabel():"AUTO OFF",W-320,H-119,1);
@@ -1970,7 +2170,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.2.2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.3 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2005,6 +2205,13 @@ static void collectFocus(){
   if(readerFull){focus=-1;return;}
   if(readerNavMode==1){for(int i=0;i<11;i++)if(readerNavEnabled(i))add(readerNavButton(i));}
   else if(readerNavMode==2){for(int i=0;i<readerTocRows()&&readerNavigation&&readerTocStart+i<readerNavigation->toc;i++)add(readerTocRow(i));if(readerTocStart)add(readerNavBottom(0));add(readerNavBottom(1));if(readerNavigation&&readerTocStart+readerTocRows()<readerNavigation->toc)add(readerNavBottom(2));}
+  else if(readerNavMode==5||readerNavMode==8){
+   bool marks=readerNavMode==5;unsigned count=marks?readerMarks.count:readerHits.count;
+   for(int i=0;i<readerToolRows()&&readerListStart+i<count;i++){add(marks?readerMarkOpen(i):readerToolRow(i));if(marks&&readerMarksWritable)add(readerMarkDelete(i));}
+   if(readerListStart)add(readerToolBottom(0));add(readerToolBottom(1));if(!marks){add(readerToolBottom(2));add(readerToolBottom(3));}if(readerListStart+readerToolRows()<count)add(readerToolBottom(4));
+  }
+  else if(readerNavMode==6){add(readerToolBottom(0));add(readerToolBottom(4));}
+  else if(readerNavMode==7){for(unsigned i=0;i<readerKeyCount;i++)add(readerSearchKey(i));for(int i=0;i<5;i++)add(readerToolBottom(i));}
   else if(readerNavMode){for(int i=0;i<12;i++)add(readerNumKey(i));add(readerNavBottom(1));}
   else if(readerSettings){for(int row=0;row<9;row++){add(readerSettingButton(row,0));if(row==0||row==1||row==2||row==3||row==6)add(readerSettingButton(row,1));if(row==6)add(readerSettingButton(row,2));}add(readerSettingsDone());}
   else for(int i=0;i<6;i++)if(i==0||readerReady)add(readerControl(i));
@@ -2055,7 +2262,7 @@ void draw(){
   if(!setupActive&&page==readerPage){readerPrepare();if(!readerReady){readerFull=false;readerSettings=false;}readerViewport();}else if(readerData||readerReady)readerRelease();
   d.startWrite();
   d.fillScreen(TFT_WHITE);
-  if(!setupActive&&page==readerPage&&readerFull&&readerFrameReady){readerFrame.pushSprite(0,0);if(readerFullProgress)readerProgressDraw(H-19);readerShownSeconds=-1;readerCountdown();focus=-1;collectFocus();d.endWrite();return;}
+  if(!setupActive&&page==readerPage&&readerFull&&readerFrameReady){readerFrame.pushSprite(0,0);readerMarkIcon(true);if(readerFullProgress)readerProgressDraw(H-19);readerShownSeconds=-1;readerCountdown();focus=-1;collectFocus();d.endWrite();return;}
   if(!setupActive&&page==galleryPage&&galleryFull&&galleryFrameReady){galleryFrame.pushSprite(0,0);focus=-1;collectFocus();d.endWrite();return;}
   uiLang=globalLang();if(!setupActive&&page==readerPage)readerHeader();else drawHeader();
   if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else if(page==galleryPage)galleryScreen();else if(page==readerPage)readerScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
@@ -2066,8 +2273,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");button(readerHomeButton(),"READER");}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.2.2 | 180 deg":"v0.5.2.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.2.2",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.3 | 180 deg":"v0.5.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.3",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
