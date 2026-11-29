@@ -1,0 +1,11 @@
+# v0.2.4 — USB console and SD administration
+
+Build on hardware-confirmed v0.2.3 USB PUT. Preserve all sample files, APRS and TLS. No automatic SD modification except existing boot self-test. All new commands are on the main task; physical USB access is authorization. 115200 8N1, ASCII lines. Encode paths using UTF-8 percent encoding when they include spaces or non-ASCII bytes. Plain ASCII / paths also work. Response ends MP_SD_END=OK or ERROR, except existing VERSION/PUT protocol.
+
+- MP SD INFO: exact byte counts and status.
+- MP SD LS /multipanel and MP SD TREE /multipanel: MP_SD_ENTRY=D/F,bytes,percent-encoded path; at most 200 entries and tree depth 4, explicit truncation indicator.
+- MP SD SHA256 /multipanel/books/sample-pl.epub: hash and bytes, file limit 2 MiB.
+- MP SD GET /multipanel/books/sample-pl.epub 0 512: offset, total size, hex bytes. Read in chunks up to 512 bytes, file limit 2 MiB. Verify downloaded size and independently reported SHA256.
+- MP SD MKDIR /multipanel/test-dir, MP SD MV /multipanel/test-dir /multipanel/test-renamed, MP SD RM /multipanel/test-renamed DELETE: explicit operations. No replacement, no recursive deletion. No path traversal. Protect root, /multipanel and boot self-test file. Reject aliases and mismatched case by enumerating actual directory names, maximum 512 entries per path component; this can reject valid paths in very large directories. No automatic recovery/deletion of temporary files. FAT power-loss atomicity is not promised.
+- Authenticated web file manager: Manage link per item, full-path move/rename, explicit checkbox for deletion of one file or empty directory; POST and existing nonce. Shared move/delete validation. No automatic format, recursive erase, or USB general PUT outside existing three library directories. No native reader/gallery yet.
+- Test after firmware update: verify 16 sample hashes independently using manifest; download one sample in chunks, compare hash; create/rename/delete a disposable empty test directory, attempt destination conflict and non-empty removal; test WWW authentication, nonce and forms. Never use original samples as deletion targets. Check APRS/UI and persistence. Compile success alone is not hardware acceptance.
