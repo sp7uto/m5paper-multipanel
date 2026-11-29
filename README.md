@@ -4,7 +4,7 @@
 
 Modular ESP32 e-paper dashboard for M5Stack M5Paper v1.1 — METEO, NETWORK, APRS, Home Assistant and amateur radio. Independent companion to the LilyGO T-Display S3 project.
 
-**Status:** original preview booted on M5Paper v1.1 (2026-11-29); two matching factory backups and verified native USB installation reported by owner. Graphical v0.1.1 dashboard is a separate candidate pending compilation and touch/display tests. No stable release.
+**Status:** original preview booted on M5Paper v1.1 (2026-11-29); two matching factory backups and verified native USB installation reported by owner. Graphical v0.1.1 dashboard compiled and passed all seven owner-reported physical display and touch acceptance tests on 2026-11-29. [Acceptance report](docs/test-v0.1.1.md). No stable release.
 
 ## Roadmap
 
