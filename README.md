@@ -17,3 +17,7 @@ Windows-first USB development; OTA planned. Documentation, Wiki and GitHub Pages
 [MultiPanel Tools](https://github.com/sp7uto/multipanel-tools) · [Portal (after Pages activation)](https://sp7uto.github.io/multipanel-tools/) · [Wiki](https://github.com/sp7uto/multipanel-tools/wiki)
 
 Development preview. Existing installer remains unchanged. / Wersja rozwojowa. Dotychczasowy instalator bez zmian.
+
+## v0.1.2 — ROTATION
+
+Accepted on physical M5Paper v1.1: 7/7 owner-reported tests passed. Default landscape orientation is 180 degrees relative to v0.1.1; ROTATE toggles both orientations and NVS retains the selection. Both touch orientations passed. [Acceptance report](docs/test-v0.1.2.md). Automatic rotation and other planned modules remain unvalidated.
