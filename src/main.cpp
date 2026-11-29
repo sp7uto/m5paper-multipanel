@@ -261,6 +261,60 @@ static String sdUploadControls(const String& path){
  return h;
 }
 
+// Narrow USB maintenance protocol, executed on the main task.
+// No arbitrary command execution or paths; never overwrite a directory.
+static void sdSerialMoveBooks(bool move){
+ Serial.println(move?"MP_SD_MOVE_BEGIN":"MP_SD_CHECK_BEGIN");
+ if(!storageMounted||rebootAt||!sdDirectoryExists("/multipanel")){
+  Serial.println("MP_SD_ERROR=NOT_READY");Serial.println("MP_SD_END=ERROR");return;
+ }
+ const char* names[]={"books","images","documents"};
+ String src[3],dst[3];bool pending[3]={false,false,false},moved[3]={false,false,false};
+ for(int i=0;i<3;i++){
+  src[i]=String("/")+names[i];dst[i]=String("/multipanel/")+names[i];
+  bool se=SD.exists(src[i]),de=SD.exists(dst[i]);
+  if(se&&!de&&sdDirectoryExists(src[i])){pending[i]=true;Serial.printf("MP_SD_PENDING=%s\n",names[i]);}
+  else if(!se&&de&&sdDirectoryExists(dst[i])){Serial.printf("MP_SD_ALREADY=%s\n",names[i]);}
+  else{Serial.printf("MP_SD_ERROR=PATH_CONFLICT:%s\n",names[i]);Serial.println("MP_SD_END=ERROR");return;}
+ }
+ if(!move){Serial.println("MP_SD_END=OK");return;}
+ bool ok=true;
+ for(int i=0;i<3;i++){
+  if(!pending[i])continue;
+  if(SD.exists(dst[i])||!SD.rename(src[i],dst[i])){ok=false;Serial.printf("MP_SD_ERROR=RENAME:%s\n",names[i]);break;}
+  moved[i]=true;
+  if(SD.exists(src[i])||!sdDirectoryExists(dst[i])){ok=false;Serial.printf("MP_SD_ERROR=VERIFY:%s\n",names[i]);break;}
+  Serial.printf("MP_SD_MOVED=%s\n",names[i]);
+ }
+ if(ok){for(int i=0;i<3;i++)if(SD.exists(src[i])||!sdDirectoryExists(dst[i])){ok=false;Serial.printf("MP_SD_ERROR=FINAL_VERIFY:%s\n",names[i]);}}
+ if(!ok){
+  for(int i=2;i>=0;i--)if(moved[i]){
+   bool restored=!SD.exists(src[i])&&SD.rename(dst[i],src[i])&&sdDirectoryExists(src[i])&&!SD.exists(dst[i]);
+   Serial.printf("MP_SD_ROLLBACK=%s:%s\n",names[i],restored?"OK":"ERROR");
+  }
+  sdRefreshUsage();Serial.println("MP_SD_END=ERROR");return;
+ }
+ sdRefreshUsage();Serial.println("MP_SD_MIGRATION_OK=1");Serial.println("MP_SD_END=OK");
+}
+static void sdSerialPoll(){
+ static char line[80];static size_t len=0;static bool overflow=false;
+ for(unsigned i=0;i<128&&Serial.available();i++){
+  int c=Serial.read();if(c<0)break;
+  if(c=='\r')continue;
+  if(c=='\n'){
+   if(!overflow){
+    line[len]=0;
+    if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
+    else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.2");
+   }
+   len=0;overflow=false;continue;
+  }
+  if(c<32||c>126||len>=sizeof(line)-1){overflow=true;continue;}
+  if(!overflow)line[len++]=char(c);
+ }
+}
+
 static void storageBrowse(){
  if(!setupAuthorized())return;
  if(!storageMounted){server.send(503,"text/plain","SD not mounted");return;}
@@ -504,7 +558,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.2.1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.2.2 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -573,7 +627,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.2.1 | 180 deg":"v0.2.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.2.2 | 180 deg":"v0.2.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -679,6 +733,7 @@ void setup(){
 }
 void loop(){
   M5.update();
+  sdSerialPoll();
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
   if(setupAP&&setupActive){sdHandleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
   else {
