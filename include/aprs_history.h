@@ -1,22 +1,28 @@
 #pragma once
 #include <ArduinoJson.h>
-#include <esp_http_client.h>
-#include <esp_crt_bundle.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <time.h>
 #include "aprs.h"
 
 extern const uint8_t rootca_crt_bundle_start[] asm("_binary_data_cert_x509_crt_bundle_bin_start");
 
 // Public map query only; never transmit. No credentials or insecure TLS fallback.
-struct HistoryBuffer {String data;bool overflow=false;};
-static esp_err_t historyEvent(esp_http_client_event_t* e){
- if(e->event_id==HTTP_EVENT_ON_DATA){
-  auto* b=static_cast<HistoryBuffer*>(e->user_data);
-  if(e->data_len<0||b->data.length()+e->data_len>32768){b->overflow=true;return ESP_FAIL;}
-  if(!b->data.concat(static_cast<const char*>(e->data),e->data_len)){b->overflow=true;return ESP_FAIL;}
- }
- return ESP_OK;
-}
+class HistoryBuffer : public Stream {
+ public:
+  String data;
+  bool overflow=false;
+  int available() override{return 0;}
+  int read() override{return -1;}
+  int peek() override{return -1;}
+  void flush() override{}
+  size_t write(uint8_t c) override{return write(&c,1);}
+  size_t write(const uint8_t* bytes,size_t n) override{
+   if(overflow||n>32768-data.length()){overflow=true;return 0;}
+   if(!data.concat(reinterpret_cast<const char*>(bytes),n)){overflow=true;return 0;}
+   return n;
+  }
+};
 static int64_t historyEpoch(JsonVariantConst v){
  const char* t=v.as<const char*>();
  if(!t&&v.is<int64_t>()){int64_t n=v.as<int64_t>();return n>100000000000LL?n/1000:n;}
@@ -65,13 +71,26 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  query+="}";
  StaticJsonDocument<2048> request;request["query"]=query;String body;serializeJson(request,body);
  HistoryBuffer response;response.data.reserve(8192);
- esp_http_client_config_t cfg={};cfg.url="https://openaprs.ai/api/graphql";cfg.timeout_ms=8000;cfg.crt_bundle_attach=arduino_esp_crt_bundle_attach;cfg.disable_auto_redirect=true;cfg.event_handler=historyEvent;cfg.user_data=&response;
- esp_http_client_handle_t client=esp_http_client_init(&cfg);if(!client){historySetError("HTTP client allocation failed");return -1;}
- esp_http_client_set_method(client,HTTP_METHOD_POST);esp_http_client_set_header(client,"Content-Type","application/json");esp_http_client_set_header(client,"Accept","application/json");esp_http_client_set_post_field(client,body.c_str(),body.length());
- esp_err_t err=esp_http_client_perform(client);int status=esp_http_client_get_status_code(client);esp_http_client_cleanup(client);
- historyHttp=status;historyTransport=int(err);historyBytes=response.data.length();
- if(err!=ESP_OK||response.overflow){historySetError(response.overflow?"Response exceeds limit":esp_err_to_name(err));return -2;}
- if(status!=200){historySetError("HTTP "+String(status));return status;}
+ IPAddress resolved;
+ if(!WiFi.hostByName("openaprs.ai",resolved)){historySetError("DNS resolution failed");return -2;}
+ WiFiClientSecure tls;
+ tls.setCACertBundle(rootca_crt_bundle_start);
+ tls.setHandshakeTimeout(12);
+ HTTPClient http;
+ if(!http.begin(tls,"https://openaprs.ai/api/graphql")){historySetError("HTTP client initialization failed");return -1;}
+ http.setConnectTimeout(10000);http.setTimeout(12000);http.setReuse(false);
+ http.addHeader("Content-Type","application/json");http.addHeader("Accept","application/json");
+ int status=http.POST(body);historyHttp=status>0?status:0;historyTransport=status<0?status:0;
+ if(status<=0){
+  char detail[160]={};int tlsError=tls.lastError(detail,sizeof(detail));
+  historySetError(String("HTTP ")+HTTPClient::errorToString(status)+"; TLS "+String(tlsError)+" "+detail+"; DNS "+resolved.toString());
+  http.end();return -2;
+ }
+ if(status!=200){historySetError("HTTP "+String(status));http.end();return status;}
+ if(http.getSize()>32768){historySetError("Response exceeds limit");http.end();return -2;}
+ int readResult=http.writeToStream(&response);http.end();
+ historyBytes=response.data.length();
+ if(readResult<0||response.overflow){historyTransport=readResult;historySetError(response.overflow?"Response exceeds limit":HTTPClient::errorToString(readResult));return -2;}
  DynamicJsonDocument doc(24576);auto jsonError=deserializeJson(doc,response.data);
  if(jsonError){historySetError(jsonError.c_str());return -3;}
  if(doc["errors"].is<JsonArrayConst>()){const char* message=doc["errors"][0]["message"]|"GraphQL error";historySetError(message);}
@@ -84,7 +103,6 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  aprsHistoryCount=count;xSemaphoreGive(aprsConfigLock);return doc["errors"].is<JsonArrayConst>()?206:200;
 }
 static void aprsHistoryWorker(void*){
- arduino_esp_crt_bundle_set(rootca_crt_bundle_start);
  uint32_t last=0,done=0;bool online=false,clockStarted=false;
  for(;;){
   bool connected=WiFi.status()==WL_CONNECTED&&!aprsPause.load();

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "aprs.h"
 #include "aprs_history.h"
+#include "storage.h"
 #include "multipanel_locale.h"
 
 Preferences prefs;
@@ -74,9 +75,15 @@ static void aprsDiagnostics(){
  h+="\nRADIUS_KM="+String(aprsRadius,0)+"\nALL_TYPES="+String(aprsAll?1:0)+"</pre></html>";
  server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
 }
+static void storageDiagnostics(){
+ if(!setupAuthorized())return;
+ String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel STORAGE</title><h1>STORAGE</h1><p><a href='/'>SETUP</a></p><pre>";
+ h+="SD_MOUNTED="+String(storageMounted?1:0)+"\nSD_TYPE="+storageType+"\nSD_CARD_MIB="+storageMiB(storageCardBytes)+"\nSD_TOTAL_MIB="+storageMiB(storageTotalBytes)+"\nSD_USED_MIB="+storageMiB(storageUsedBytes)+"\nSD_FREE_MIB="+storageMiB(storageFree())+"\nSD_TEST_OK="+String(storageVerified?1:0)+"\nSD_STATUS="+storageStatus+"\nSD_TEST_FILE=/multipanel/storage-test.txt</pre><p>Boot snapshot / Stan przy uruchomieniu. No automatic formatting.</p></html>";
+ server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
+}
 static void setupForm(){
  if(!setupAuthorized())return;
- String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel Setup</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>MultiPanel SETUP</h1><p><a href='/aprs'>APRS diagnostics / Diagnostyka APRS</a></p>";
+ String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel Setup</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>MultiPanel SETUP</h1><p><a href='/aprs'>APRS diagnostics / Diagnostyka APRS</a> | <a href='/storage'>STORAGE</a></p>";
  h+="<form method=post action=/language><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+webTr("Language / Język","Język / Language")+"</legend><label>"+webTr("Global language","Język globalny")+langSelect("lg",localeConfig[0],false)+"</label>";
  const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER"};
  for(int i=0;i<8;i++)h+="<label>"+String(ids[i])+langSelect("lm"+String(i),localeConfig[i+1],true)+"</label>";
@@ -269,10 +276,11 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.1.8 - UI preview");
+    infoRow(195,tr("Firmware"),"0.1.9 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
+    textAt(storageMounted?("SD "+storageMiB(storageFree())+" MiB free"):"SD "+storageStatus,600,362,2);
     button(setupRect(),tr("SETUP"));
     if(connected)textAt("http://"+WiFi.localIP().toString()+"/",280,429,2);
   }else if(i==2){
@@ -337,7 +345,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.1.8 | 180 deg":"v0.1.8 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.1.9 | 180 deg":"v0.1.9 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -403,6 +411,8 @@ void setup(){
   Serial.begin(115200);
   auto cfg=M5.config();
   M5.begin(cfg);
+  storageInit();
+  Serial.println("SD_STATUS="+storageStatus);
   M5.Display.setEpdMode(epd_mode_t::epd_quality);
   if(prefs.begin("multipanel",true)){
     ssid=prefs.getString("ssid",""); password=prefs.getString("password","");
@@ -428,6 +438,7 @@ void setup(){
   server.on("/",HTTP_GET,setupForm);
   server.on("/save",HTTP_POST,saveSetup);
   server.on("/aprs",HTTP_GET,aprsDiagnostics);
+  server.on("/storage",HTTP_GET,storageDiagnostics);
   server.on("/language",HTTP_POST,saveLocale);
   aprsConfigLock=xSemaphoreCreateMutex();
   if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}
