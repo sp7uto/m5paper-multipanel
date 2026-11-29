@@ -5,6 +5,7 @@
 #include <WebServer.h>
 #include <esp_system.h>
 #include <stdlib.h>
+#include <mbedtls/sha256.h>
 #include "aprs.h"
 #include "aprs_history.h"
 #include "storage.h"
@@ -296,17 +297,114 @@ static void sdSerialMoveBooks(bool move){
  }
  sdRefreshUsage();Serial.println("MP_SD_MIGRATION_OK=1");Serial.println("MP_SD_END=OK");
 }
+// Bounded USB library import. Only direct children of the three library
+// directories, ASCII names, no overwriting or arbitrary file deletion.
+static constexpr uint32_t usbPutMax=2UL*1024*1024;
+static File usbPutFile;
+static String usbPutTmp,usbPutTarget,usbPutHash;
+static uint32_t usbPutExpected=0,usbPutWritten=0,usbPutAt=0;
+static bool usbPutActive=false;
+static int usbHex(char c){
+ if(c>='0'&&c<='9')return c-'0';
+ if(c>='a'&&c<='f')return c-'a'+10;
+ if(c>='A'&&c<='F')return c-'A'+10;
+ return -1;
+}
+static bool usbHashFile(const String& path,uint32_t expected,String& hash){
+ File f=SD.open(path,FILE_READ);
+ if(!f||f.isDirectory()||f.size()!=expected){f.close();return false;}
+ mbedtls_sha256_context ctx;mbedtls_sha256_init(&ctx);
+ bool ok=mbedtls_sha256_starts_ret(&ctx,0)==0;
+ uint8_t buf[1024],out[32];uint32_t read=0;
+ while(ok&&read<expected){
+  size_t want=min(uint32_t(sizeof(buf)),expected-read);
+  size_t n=f.read(buf,want);if(n!=want){ok=false;break;}
+  ok=mbedtls_sha256_update_ret(&ctx,buf,n)==0;read+=n;delay(1);
+ }
+ if(ok)ok=mbedtls_sha256_finish_ret(&ctx,out)==0;
+ mbedtls_sha256_free(&ctx);f.close();
+ if(!ok)return false;
+ char hex[65];for(int i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",out[i]);
+ hash=hex;return true;
+}
+static void usbPutClean(){
+ usbPutFile.close();
+ if(usbPutTmp.length()&&SD.exists(usbPutTmp)&&!SD.remove(usbPutTmp))Serial.println("MP_PUT_TEMP_CLEANUP_FAILED");
+ usbPutTmp="";usbPutTarget="";usbPutHash="";usbPutActive=false;usbPutExpected=0;usbPutWritten=0;
+}
+static void usbPutError(const char* reason){usbPutClean();Serial.printf("MP_PUT_ERROR=%s\n",reason);}
+static bool usbLibraryPath(const String& path){
+ if(!sdPathValid(path))return false;
+ int pos=path.lastIndexOf('/');if(pos<1)return false;
+ String dir=path.substring(0,pos),name=path.substring(pos+1);
+ if(dir!="/multipanel/books"&&dir!="/multipanel/images"&&dir!="/multipanel/documents")return false;
+ if(!sdNewNameValid(dir,name)||name[0]=='.')return false;
+ for(unsigned i=0;i<name.length();i++){
+  char c=name[i];if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_'))return false;
+ }
+ return true;
+}
+static void usbPutBegin(const String& args){
+ if(usbPutActive){usbPutError("TRANSFER_ALREADY_ACTIVE");return;}
+ if(!storageMounted||rebootAt||setupActive){usbPutError("NOT_READY");return;}
+ int i=args.indexOf(' '),j=args.indexOf(' ',i+1);
+ if(i<=0||j<=i+1){usbPutError("ARGUMENTS");return;}
+ String path=args.substring(0,i),size=args.substring(i+1,j),hash=args.substring(j+1);
+ uint32_t bytes=0;
+ if(!usbLibraryPath(path)||!sdSizeArg(size,bytes)||bytes>usbPutMax||hash.length()!=64){usbPutError("ARGUMENTS");return;}
+ for(unsigned k=0;k<hash.length();k++)if(usbHex(hash[k])<0){usbPutError("HASH");return;}
+ hash.toLowerCase();String dir=path.substring(0,path.lastIndexOf('/'));
+ if(!sdDirectoryExists(dir)){usbPutError("DIRECTORY_MISSING");return;}
+ if(SD.exists(path)){
+  String actual;if(usbHashFile(path,bytes,actual)&&actual==hash){Serial.println("MP_PUT_SKIP="+actual);return;}
+  usbPutError("DESTINATION_EXISTS");return;
+ }
+ sdRefreshUsage();if(storageFree()<uint64_t(bytes)+sdReserve){usbPutError("FREE_SPACE");return;}
+ for(int n=0;n<4;n++){
+  String p=sdJoin(dir,".mp-upload-"+String(esp_random(),HEX)+".part");
+  if(sdPathValid(p)&&!SD.exists(p)){usbPutTmp=p;break;}
+ }
+ if(!usbPutTmp.length()){usbPutError("TEMP_NAME");return;}
+ usbPutFile=SD.open(usbPutTmp,FILE_WRITE);if(!usbPutFile){usbPutError("TEMP_OPEN");return;}
+ usbPutTarget=path;usbPutHash=hash;usbPutExpected=bytes;usbPutWritten=0;usbPutAt=millis();usbPutActive=true;
+ Serial.println("MP_PUT_READY");
+}
+static void usbPutData(const String& hex){
+ if(!usbPutActive){usbPutError("NOT_ACTIVE");return;}
+ if(!hex.length()||hex.length()>1024||hex.length()%2||hex.length()/2>usbPutExpected-usbPutWritten){usbPutError("CHUNK_SIZE");return;}
+ uint8_t buf[512];unsigned n=hex.length()/2;
+ for(unsigned i=0;i<n;i++){int a=usbHex(hex[i*2]),b=usbHex(hex[i*2+1]);if(a<0||b<0){usbPutError("CHUNK_HEX");return;}buf[i]=uint8_t((a<<4)|b);}
+ if(usbPutFile.write(buf,n)!=n){usbPutError("WRITE");return;}
+ usbPutWritten+=n;usbPutAt=millis();Serial.printf("MP_PUT_ACK=%lu\n",(unsigned long)usbPutWritten);
+}
+static void usbPutEnd(){
+ if(!usbPutActive||usbPutWritten!=usbPutExpected){usbPutError("SIZE");return;}
+ usbPutFile.flush();usbPutFile.close();
+ String actual;
+ if(!usbHashFile(usbPutTmp,usbPutExpected,actual)||actual!=usbPutHash){usbPutError("TEMP_SHA256");return;}
+ if(SD.exists(usbPutTarget)||!SD.rename(usbPutTmp,usbPutTarget)){usbPutError("PUBLISH");return;}
+ usbPutTmp=""; // do not delete a published file on verification failure
+ if(!usbHashFile(usbPutTarget,usbPutExpected,actual)||actual!=usbPutHash){usbPutError("PUBLISHED_SHA256_INSPECT_SD");return;}
+ usbPutClean();sdRefreshUsage();Serial.println("MP_PUT_OK="+actual);
+}
+
 static void sdSerialPoll(){
- static char line[80];static size_t len=0;static bool overflow=false;
- for(unsigned i=0;i<128&&Serial.available();i++){
+ static char line[1200];static size_t len=0;static bool overflow=false;
+ if(usbPutActive&&millis()-usbPutAt>30000UL){usbPutError("TIMEOUT");len=0;overflow=false;}
+ for(unsigned i=0;i<2048&&Serial.available();i++){
   int c=Serial.read();if(c<0)break;
   if(c=='\r')continue;
   if(c=='\n'){
    if(!overflow){
     line[len]=0;
-    if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
+    if(!strcmp(line,"MP SD PUT ABORT")){usbPutClean();Serial.println("MP_PUT_ABORTED");}
+    else if(!strncmp(line,"MP SD PUT BEGIN ",16))usbPutBegin(String(line+16));
+    else if(!strncmp(line,"MP SD PUT DATA ",15))usbPutData(String(line+15));
+    else if(!strcmp(line,"MP SD PUT END"))usbPutEnd();
+    else if(usbPutActive)usbPutError("COMMAND_DURING_TRANSFER");
+    else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.2");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.3");
    }
    len=0;overflow=false;continue;
   }
@@ -558,7 +656,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.2.2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.2.3 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -627,7 +725,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.2.2 | 180 deg":"v0.2.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.2.3 | 180 deg":"v0.2.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -690,6 +788,7 @@ static void activateAt(int x,int y){
  else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(x,y)){page=i+1;focus=-1;draw();break;}}
 }
 void setup(){
+  Serial.setRxBufferSize(4096);
   Serial.begin(115200);
   auto cfg=M5.config();
   M5.begin(cfg);
@@ -734,6 +833,7 @@ void setup(){
 void loop(){
   M5.update();
   sdSerialPoll();
+  if(usbPutActive){delay(1);return;}
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
   if(setupAP&&setupActive){sdHandleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
   else {
