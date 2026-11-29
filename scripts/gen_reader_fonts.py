@@ -1,10 +1,12 @@
-"""Generate packed monochrome reader glyphs from system DejaVu fonts."""
+"""Generate packed monochrome reader glyphs from seven open font families."""
 import os
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
+from fontTools.ttLib import TTFont
 Import("env")
 root = Path(env.subst("$PROJECT_DIR"))
-font_dir = Path(os.environ.get("MP_FONT_DIR", "/usr/share/fonts/truetype/dejavu"))
+font_dir = Path(os.environ.get("MP_FONT_DIR", "/usr/share/fonts/truetype"))
+families = [("DejaVu Serif","DejaVuSerif.ttf"),("DejaVu Sans","DejaVuSans.ttf"),("DejaVu Sans Mono","DejaVuSansMono.ttf"),("Liberation Serif","LiberationSerif-Regular.ttf"),("Liberation Sans","LiberationSans-Regular.ttf"),("Noto Serif","NotoSerif-Regular.ttf"),("Noto Sans","NotoSans-Regular.ttf")]
 sizes = [16, 20, 24, 28, 32, 36, 40]
 extra = sorted(set(map(ord, "ĄĆĘŁŃÓŚŹŻąćęłńóśźż–—‘’“”„…€•")) - set(range(32, 256)))
 points = list(range(32, 256)) + extra
@@ -13,9 +15,17 @@ out = ["#pragma once", "#include <stdint.h>",
        "struct ReaderFont {const ReaderGlyph* glyph; const uint8_t* bits; uint8_t height;};",
        "static const uint16_t readerExtra[]={"+",".join(map(str,extra))+"};"]
 names = []
-for family, filename in enumerate(("DejaVuSerif.ttf", "DejaVuSans.ttf")):
+out.append("static const char* const readerFamilyNames[]={"+",".join('"'+name+'"' for name,_ in families)+"};")
+for family, (family_name, filename) in enumerate(families):
+    matches = sorted(font_dir.rglob(filename))
+    if not matches:
+        raise RuntimeError("Missing font: "+filename)
+    path = matches[0]
+    with TTFont(path) as tt:
+        cmap = tt.getBestCmap()
+        assert all(ord(c) in cmap and cmap[ord(c)] != ".notdef" for c in "ĄĆĘŁŃÓŚŹŻąćęłńóśźż"), family_name
     for size in sizes:
-        font = ImageFont.truetype(str(font_dir / filename), size)
+        font = ImageFont.truetype(str(path), size)
         boxes = [font.getbbox(chr(cp), anchor="ls") for cp in points]
         top = min(b[1] for b in boxes)
         bottom = max(b[3] for b in boxes)

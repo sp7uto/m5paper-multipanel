@@ -97,6 +97,7 @@ static const char* tr(const char* key){
   {"Login","Uzytkownik"},
   {"HOME closes this screen only","HOME zamyka tylko ten ekran"},
   {"FILES","PLIKI"},
+  {"AUTO PAUSED","AUTO WSTRZYMANE"},
   {"READER SETTINGS","USTAWIENIA CZYTNIKA"},{"FONT","FONT"},{"FONT SIZE","ROZMIAR FONTU"},
   {"LINE SPACING","INTERLINIA"},{"MARGINS","MARGINESY"},{"ALIGNMENT","WYROWNANIE"},
   {"JUSTIFY","JUSTUJ"},{"LEFT","DO LEWEJ"},{"INTERVAL","INTERWAL"},{"COUNTDOWN","ODLICZANIE"},
