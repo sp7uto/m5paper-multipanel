@@ -93,6 +93,9 @@ static const char* tr(const char* key){
   {"ROTATE","OBROC"},
   {"REFRESH","ODSWIEZ"},
   {"Rotation not saved","Nie zapisano obrotu"},
+  {"Use your existing Wi-Fi connection","Pozostan w swojej sieci Wi-Fi"},
+  {"Login","Uzytkownik"},
+  {"HOME closes this screen only","HOME zamyka tylko ten ekran"},
   {"E","W"},
   {"W","Z"}
  };

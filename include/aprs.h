@@ -13,6 +13,8 @@ static std::atomic<bool> aprsRefresh(false),aprsOnline(false),aprsPause(false);
 struct AprsStation {char call[16]={};float lat=0,lon=0,km=0,bearing=0,speed=NAN,course=NAN,altitude=NAN;uint32_t seen=0;char symbol=0,table=0;};
 static AprsStation aprsStations[24];
 static portMUX_TYPE aprsMux=portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t aprsConfigLock=nullptr;
+static void aprsClearStations(){portENTER_CRITICAL(&aprsMux);for(auto& p:aprsStations)p=AprsStation();portEXIT_CRITICAL(&aprsMux);aprsRevision.fetch_add(1);}
 static bool aprsValidCall(const String& s){
  if(s.length()<3||s.length()>15)return false;
  for(unsigned i=0;i<s.length();i++)if(!isalnum((unsigned char)s[i])&&s[i]!='-')return false;
@@ -75,21 +77,24 @@ static void aprsSnapshot(AprsStation* out){portENTER_CRITICAL(&aprsMux);memcpy(o
 static void aprsWorker(void*){
  WiFiClient client;String buffer;buffer.reserve(512);bool overflow=false;uint32_t last=0;
  for(;;){
-  if(aprsPause.load()||WiFi.status()!=WL_CONNECTED||!aprsValidCall(aprsCall)){client.stop();aprsOnline=false;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
+  xSemaphoreTake(aprsConfigLock,portMAX_DELAY);bool callValid=aprsValidCall(aprsCall);xSemaphoreGive(aprsConfigLock);
+  if(aprsPause.load()||WiFi.status()!=WL_CONNECTED||!callValid){client.stop();aprsOnline=false;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
   if(aprsRefresh.exchange(false)){client.stop();aprsOnline=false;last=0;}
   if(!client.connected()){
    aprsOnline=false;if(last&&millis()-last<15000){vTaskDelay(pdMS_TO_TICKS(500));continue;}last=millis();
    if(client.connect("euro.aprs2.net",14580,4000)){
-    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.1.5 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
+    xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
+    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.1.6 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
     String buddies;for(int i=0;i<3;i++)if(aprsWatch[i].length())buddies+="/"+aprsWatch[i];
     if(buddies.length())login+=" b"+buddies;
+    xSemaphoreGive(aprsConfigLock);
     client.print(login+"\r\n");buffer="";overflow=false;
    }
   }
   int budget=2048;
   while(client.available()&&budget--){
    char c=client.read();if(c=='\n'){
-    if(!overflow){if(buffer.startsWith("#")&&buffer.indexOf("logresp")>=0)aprsOnline=buffer.indexOf("unverified")>=0||buffer.indexOf("verified")>=0;else if(!buffer.startsWith("#"))aprsPacket(buffer);}
+    if(!overflow){if(buffer.startsWith("#")&&buffer.indexOf("logresp")>=0)aprsOnline=buffer.indexOf("unverified")>=0||buffer.indexOf("verified")>=0;else if(!buffer.startsWith("#")){xSemaphoreTake(aprsConfigLock,portMAX_DELAY);if(!aprsRefresh.load())aprsPacket(buffer);xSemaphoreGive(aprsConfigLock);}}
     buffer="";overflow=false;
    }else if(c!='\r'){if(buffer.length()<512&&!overflow)buffer+=c;else overflow=true;}
   }
