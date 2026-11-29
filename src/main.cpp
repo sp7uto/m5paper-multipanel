@@ -13,6 +13,7 @@
 #include "storage.h"
 #include "aprs_cache.h"
 #include "multipanel_locale.h"
+#include "reader_fonts_generated.h"
 
 Preferences prefs;
 WebServer server(80);
@@ -687,7 +688,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.4.1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.0");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1289,6 +1290,284 @@ static void galleryScreen(){
  if(galleryReady&&galleryZoom){const char* arrows[]={"<",">","^","v"};for(unsigned i=0;i<4;i++)button(galleryPanButton(i),arrows[i]);}
 }
 
+// Read-only UTF-8 TXT reader. All SD/NVS I/O and layout before display transaction.
+static constexpr unsigned readerPage=11;
+static constexpr uint32_t readerMax=2*1024*1024;
+static const uint8_t readerSizes[]={16,20,24,28,32,36,40};
+static const uint8_t readerLeads[]={100,120,140,160,200};
+static const uint8_t readerMargins[]={8,16,24,32,40,48,56,64};
+struct ReaderPrefs {
+ uint8_t version=1,family=0,size=2,leading=2,margin=2,justify=0,automatic=0,minutes=0,indicator=0,reset=1;
+ uint16_t interval=30;
+};
+static ReaderPrefs readerPrefs;
+static bool readerPrefsLoaded=false,readerPrefsDirty=false;
+static bool readerFull=false,readerSettings=false,readerReady=false,readerDirty=false,readerLayoutDirty=true,readerFrameReady=false;
+static bool readerPositionDirty=false;
+static uint32_t readerEpoch=0,readerLength=0,readerStart=0,readerEnd=0,readerFirst=0,readerDeadline=0,readerLastSave=0,readerChangedAt=0;
+static uint32_t readerHistory[128];static unsigned readerHistoryCount=0;
+static uint8_t* readerData=nullptr;
+static uint8_t readerIdentity[32];
+static String readerPath,readerStatus,readerKey;
+static M5Canvas readerFrame(&M5.Display);
+static int readerShownSeconds=-1;
+static bool readerIsTxt(const String& name){return filesExt(name)=="TXT";}
+static bool readerPrefsValid(const ReaderPrefs& p){
+ return p.version==1&&p.family<2&&p.size<7&&p.leading<5&&p.margin<8&&p.justify<2&&p.automatic<2&&p.minutes<2&&p.indicator<2&&p.reset<2&&p.interval>=(p.minutes?1:5)&&p.interval<=(p.minutes?60:600);
+}
+static void readerLoadPrefs(){
+ if(readerPrefsLoaded)return;readerPrefsLoaded=true;
+ Preferences n;if(!n.begin("mp_reader",true))return;
+ ReaderPrefs p;if(n.getBytesLength("settings")==sizeof(p)&&n.getBytes("settings",&p,sizeof(p))==sizeof(p)&&readerPrefsValid(p))readerPrefs=p;
+ n.end();
+}
+static void readerSavePrefs(){
+ if(!readerPrefsDirty)return;
+ Preferences n;if(!n.begin("mp_reader",false))return;
+ bool ok=n.putBytes("settings",&readerPrefs,sizeof(readerPrefs))==sizeof(readerPrefs);n.end();
+ if(ok)readerPrefsDirty=false;else Serial.println("MP_READER_SETTINGS_SAVE_ERROR");
+}
+struct ReaderPosition {uint8_t identity[32];uint32_t offset;};
+static void readerSavePosition(){
+ if(!readerReady||!readerPositionDirty||!readerKey.length())return;
+ Preferences n;if(!n.begin("mp_reader",false))return;
+ ReaderPosition p;memcpy(p.identity,readerIdentity,32);p.offset=readerStart;
+ bool ok=n.putBytes(readerKey.c_str(),&p,sizeof(p))==sizeof(p);n.end();
+ if(ok){readerPositionDirty=false;readerLastSave=millis();}else Serial.println("MP_READER_POSITION_SAVE_ERROR");
+}
+static void readerRelease(){
+ readerSavePosition();readerSavePrefs();readerFrame.deleteSprite();if(readerData)free(readerData);readerData=nullptr;
+ readerReady=readerFrameReady=false;readerLayoutDirty=true;readerFull=readerSettings=false;
+}
+static uint32_t readerDecode(uint32_t& at,uint32_t end){
+ if(at>=end)return 0;
+ uint8_t c=readerData[at++];if(c<128)return c;
+ unsigned count;uint32_t cp,mincp;
+ if(c>=0xc2&&c<=0xdf){count=1;cp=c&31;mincp=128;}
+ else if(c>=0xe0&&c<=0xef){count=2;cp=c&15;mincp=2048;}
+ else if(c>=0xf0&&c<=0xf4){count=3;cp=c&7;mincp=65536;}
+ else return 0xffffffff;
+ if(count>end-at)return 0xffffffff;
+ while(count--){uint8_t b=readerData[at++];if((b&0xc0)!=0x80)return 0xffffffff;cp=(cp<<6)|(b&63);}
+ if(cp<mincp||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))return 0xffffffff;return cp;
+}
+static bool readerBoundary(uint32_t p){return p>=readerFirst&&p<readerLength&&(readerData[p]&0xc0)!=0x80;}
+static void readerRestore(){
+ readerStart=readerFirst;Preferences n;
+ if(!n.begin("mp_reader",true))return;
+ ReaderPosition p;
+ if(n.getBytesLength(readerKey.c_str())==sizeof(p)&&n.getBytes(readerKey.c_str(),&p,sizeof(p))==sizeof(p)&&!memcmp(p.identity,readerIdentity,32)&&readerBoundary(p.offset))readerStart=p.offset;
+ n.end();
+}
+static void readerOpen(const String& path){
+ readerRelease();readerLoadPrefs();readerPath=path;readerEpoch=sdAdminEpoch;readerDirty=true;readerStatus="";readerHistoryCount=0;readerStart=readerEnd=0;readerDeadline=0;readerPositionDirty=false;page=readerPage;
+}
+static void readerPrepare(){
+ if(!storageMounted||readerEpoch!=sdAdminEpoch){readerRelease();readerDirty=false;readerStatus="SD changed - reopen book";return;}
+ if(!readerDirty)return;readerDirty=false;
+ File f=SD.open(readerPath,FILE_READ);
+ if(!readerIsTxt(readerPath)||!sdPathValid(readerPath)||!f||f.isDirectory()){f.close();readerStatus="Book unavailable";return;}
+ size_t n=f.size();if(!n||n>readerMax){f.close();readerStatus="TXT size limit";return;}
+ readerData=static_cast<uint8_t*>(heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+ if(!readerData){f.close();readerStatus="PSRAM unavailable";return;}
+ uint32_t got=0;while(got<n){size_t count=min(size_t(n-got),size_t(4096));if(f.read(readerData+got,count)!=count)break;got+=count;delay(1);}f.close();
+ readerLength=n;readerFirst=0;
+ if(n>=3&&readerData[0]==0xef&&readerData[1]==0xbb&&readerData[2]==0xbf)readerFirst=3;
+ bool valid=got==n&&readerFirst<n;
+ if(valid)for(uint32_t at=readerFirst;at<n;){uint32_t cp=readerDecode(at,n);if(cp==0xffffffff||cp==0||(cp<32&&cp!=9&&cp!=10&&cp!=13)){valid=false;break;}if((at&4095)==0)delay(1);}
+ if(!valid){readerRelease();readerStatus="Invalid UTF-8 TXT";return;}
+ // Full content + exact path identity prevents resuming a changed/replaced book.
+ mbedtls_sha256_context ctx;mbedtls_sha256_init(&ctx);
+ int result=mbedtls_sha256_starts_ret(&ctx,0);
+ if(!result)result=mbedtls_sha256_update_ret(&ctx,(const unsigned char*)readerPath.c_str(),readerPath.length()+1);
+ if(!result)result=mbedtls_sha256_update_ret(&ctx,readerData,n);
+ if(!result)result=mbedtls_sha256_finish_ret(&ctx,readerIdentity);
+ mbedtls_sha256_free(&ctx);
+ if(result){readerRelease();readerStatus="Book identity failed";return;}
+ char key[16];key[0]='b';const char* hex="0123456789abcdef";for(int i=0;i<7;i++){key[1+i*2]=hex[readerIdentity[i]>>4];key[2+i*2]=hex[readerIdentity[i]&15];}key[15]=0;readerKey=key;
+ readerRestore();readerReady=true;readerLayoutDirty=true;readerLastSave=millis();readerStatus="OK";
+ Serial.printf("MP_READER_OPEN=OK,%lu,%lu\n",(unsigned long)readerLength,(unsigned long)readerStart);
+}
+static const ReaderFont& readerFont(){return readerFonts[readerPrefs.family*7+readerPrefs.size];}
+static unsigned readerGlyphIndex(uint32_t cp){
+ if(cp>=32&&cp<=255&&!(cp>=127&&cp<160))return cp-32;
+ for(unsigned i=0;i<sizeof(readerExtra)/sizeof(readerExtra[0]);i++)if(cp==readerExtra[i])return 224+i;
+ return '?' - 32;
+}
+static bool readerSpace(uint32_t cp){return cp==' '||cp==9||cp==160;}
+static int readerAdvance(uint32_t cp){
+ const ReaderFont& f=readerFont();return cp==9?4*f.glyph[0].width:f.glyph[readerGlyphIndex(cp)].width;
+}
+struct ReaderLine {uint32_t begin,end,next;int width,spaces;bool wrapped;};
+static ReaderLine readerLine(uint32_t start,uint32_t limit,int maxWidth){
+ ReaderLine r={start,start,start,0,0,false};
+ uint32_t at=start,breakAt=start,breakEnd=start;int breakWidth=0,breakSpaces=0;bool inSpace=false;
+ while(at<limit){
+  uint32_t before=at,cp=readerDecode(at,limit);
+  if(cp==10||cp==13){
+   if(cp==13&&at<limit&&readerData[at]==10)at++;
+   r.next=at;return r;
+  }
+  bool space=readerSpace(cp);int advance=readerAdvance(cp);
+  if(space&&!inSpace&&before>start){breakEnd=before;breakWidth=r.width;breakSpaces=r.spaces;breakAt=at;}
+  else if(space&&inSpace&&breakEnd>start)breakAt=at;
+  if(r.width+advance>maxWidth&&before>start){
+   if(breakEnd>start){
+    r.end=breakEnd;r.width=breakWidth;r.spaces=breakSpaces;r.next=breakAt;
+    while(r.next<limit){uint32_t k=r.next;if(!readerSpace(readerDecode(k,limit)))break;r.next=k;}
+   }else r.next=before;
+   r.wrapped=true;return r;
+  }
+  r.width+=advance;if(space)r.spaces++;
+  r.end=at;r.next=at;inSpace=space;
+ }
+ return r;
+}
+static int readerLineStep(){const int h=readerFont().height;return max(h,(h*readerLeads[readerPrefs.leading]+99)/100);}
+static int readerViewHeight(){return readerFull?H:324;}
+static int readerLineCount(){int h=readerViewHeight()-2*readerMargins[readerPrefs.margin]-(readerFull&&readerPrefs.indicator?20:0);return max(1,(h-readerFont().height)/readerLineStep()+1);}
+static int readerLineWidth(){return W-2*readerMargins[readerPrefs.margin];}
+static void readerDrawLine(const ReaderLine& line,int x,int y,int maxWidth){
+ const ReaderFont& font=readerFont();
+ int extra=readerPrefs.justify&&line.wrapped&&line.spaces>0?max(0,maxWidth-line.width):0,spaces=line.spaces;
+ for(uint32_t at=line.begin;at<line.end;){
+  uint32_t cp=readerDecode(at,line.end);const auto& g=font.glyph[readerGlyphIndex(cp)];
+  if(!readerSpace(cp)){
+   const uint8_t* bits=font.bits+g.offset;int stride=(g.width+7)/8;
+   for(int row=0;row<font.height;row++){
+    for(int col=0;col<g.width;){
+     if(!(bits[row*stride+col/8]&(0x80>>(col%8)))){col++;continue;}
+     int from=col++;while(col<g.width&&(bits[row*stride+col/8]&(0x80>>(col%8))))col++;
+     readerFrame.drawFastHLine(x+from,y+row,col-from,TFT_BLACK);
+    }
+   }
+  }
+  x+=readerAdvance(cp);
+  if(readerSpace(cp)&&spaces){int share=extra/spaces;x+=share;extra-=share;spaces--;}
+ }
+}
+static uint32_t readerIntervalMs(){return uint32_t(readerPrefs.interval)*(readerPrefs.minutes?60000UL:1000UL);}
+static void readerResetTimer(){readerDeadline=millis()+readerIntervalMs();readerShownSeconds=-1;}
+static void readerViewport(){
+ if(!readerReady||readerSettings||!readerLayoutDirty)return;
+ readerLayoutDirty=false;readerFrameReady=false;
+ int vw=W,vh=readerViewHeight();
+ if(readerFrame.width()!=vw||readerFrame.height()!=vh||!readerFrame.getBuffer()){
+  readerFrame.deleteSprite();readerFrame.setColorDepth(16);readerFrame.setPsram(true);
+  if(!readerFrame.createSprite(vw,vh)){readerStatus="Book buffer unavailable";readerFull=false;return;}
+ }
+ readerFrame.fillSprite(TFT_WHITE);
+ int margin=readerMargins[readerPrefs.margin],y=margin,lines=readerLineCount();
+ uint32_t at=readerStart;
+ for(int i=0;i<lines&&at<readerLength;i++){
+  ReaderLine line=readerLine(at,readerLength,readerLineWidth());
+  readerDrawLine(line,margin,y,readerLineWidth());if(line.next<=at)break;
+  at=line.next;y+=readerLineStep();delay(1);
+ }
+ readerEnd=at;readerFrameReady=true;readerStatus="OK";
+ if(!readerDeadline)readerResetTimer();
+ if(readerEnd>=readerLength&&readerPrefs.automatic){readerPrefs.automatic=0;readerPrefsDirty=true;}
+ Serial.printf("MP_READER_PAGE=%lu,%lu,%lu\n",(unsigned long)readerStart,(unsigned long)readerEnd,(unsigned long)readerLength);
+}
+static void readerChanged(bool restart){
+ readerPositionDirty=true;readerChangedAt=millis();readerLayoutDirty=true;
+ if(restart)readerResetTimer();
+}
+static bool readerNext(bool automatic=false){
+ if(!readerReady||!readerFrameReady||readerEnd>=readerLength||readerEnd<=readerStart)return false;
+ if(readerHistoryCount==128){memmove(readerHistory,readerHistory+1,127*sizeof(uint32_t));readerHistoryCount=127;}
+ readerHistory[readerHistoryCount++]=readerStart;readerStart=readerEnd;readerChanged(automatic||readerPrefs.reset);return true;
+}
+static bool readerPrev(){
+ if(!readerReady||readerStart<=readerFirst)return false;
+ if(readerHistoryCount)readerStart=readerHistory[--readerHistoryCount];
+ else{
+  // Bounded fallback after reopening or typography changes; search from a
+  // nearby paragraph or valid UTF-8 boundary, retaining only recent lines.
+  uint32_t anchor=readerStart>16384?max(readerFirst,readerStart-16384):readerFirst;
+  while(anchor<readerStart&&(readerData[anchor]&0xc0)==0x80)anchor++;
+  uint32_t at=anchor;
+  for(uint32_t q=anchor;q<readerStart&&q<anchor+2048;q++)if(readerData[q]==10){at=q+1;break;}
+  unsigned count=0,keep=min(64,readerLineCount());uint32_t recent[64]={};
+  while(at<readerStart){
+   recent[count%keep]=at;count++;
+   uint32_t next=readerLine(at,readerStart,readerLineWidth()).next;if(next<=at)break;at=next;if(count%32==0)delay(1);
+  }
+  if(!count)return false;readerStart=recent[(count>keep?count-keep:0)%keep];
+ }
+ readerChanged(readerPrefs.reset);return true;
+}
+static void readerReflow(){readerHistoryCount=0;readerLayoutDirty=true;readerResetTimer();}
+static Rect readerHomeButton(){return {350,H-46,150,36};}
+static Rect readerControl(int i){return {24+i*182,442,170,36};}
+static Rect readerSettingButton(int row,int col){return {548+col*126,112+row*36,116,32};}
+static Rect readerSettingsDone(){return {24,442,170,36};}
+static void readerToggleFull(){if(readerReady){readerFull=!readerFull;readerReflow();}}
+static void readerBackToFiles(){filesPath=sdParent(readerPath);filesReset();readerRelease();page=filesPage;}
+static String readerIntervalLabel(){return String(readerPrefs.interval)+(readerPrefs.minutes?" min":" s");}
+static void readerSettingsScreen(){
+ textAt(tr("READER SETTINGS"),24,82,3);
+ const char* labels[]={tr("FONT"),tr("FONT SIZE"),tr("LINE SPACING"),tr("MARGINS"),tr("ALIGNMENT"),"AUTO PAGE",tr("INTERVAL"),tr("COUNTDOWN"),tr("RESET TIMER")};
+ String values[]={readerPrefs.family?"SANS":"SERIF",String(readerSizes[readerPrefs.size])+" px",String(readerLeads[readerPrefs.leading]/100.0f,1),String(readerMargins[readerPrefs.margin])+" px",readerPrefs.justify?tr("JUSTIFY"):tr("LEFT"),readerPrefs.automatic?"ON":"OFF",readerIntervalLabel(),readerPrefs.indicator?"ON":"OFF",readerPrefs.reset?"ON":"OFF"};
+ for(int i=0;i<9;i++){
+  int y=112+i*36;textAt(labels[i],24,y+8,2);textAt(values[i],320,y+8,2);
+  if(i==1||i==2||i==3||i==6){button(readerSettingButton(i,0),"-");button(readerSettingButton(i,1),"+");if(i==6)button(readerSettingButton(i,2),readerPrefs.minutes?"MIN":"SEC");}
+  else button(readerSettingButton(i,0),tr("CHANGE"));
+ }
+ button(readerSettingsDone(),tr("BACK"));textAt(tr("Auto paused in settings"),230,452,2);
+}
+static bool readerSettingsTouch(int x,int y){
+ if(readerSettingsDone().contains(x,y)){readerSettings=false;readerSavePrefs();readerReflow();return true;}
+ for(int row=0;row<9;row++)for(int col=0;col<3;col++)if(readerSettingButton(row,col).contains(x,y)){
+  int d=col==0?-1:1;
+  if(row==1&&col<2)readerPrefs.size=constrain(int(readerPrefs.size)+d,0,6);
+  else if(row==2&&col<2)readerPrefs.leading=constrain(int(readerPrefs.leading)+d,0,4);
+  else if(row==3&&col<2)readerPrefs.margin=constrain(int(readerPrefs.margin)+d,0,7);
+  else if(row==6){
+   if(col==2){if(readerPrefs.minutes){readerPrefs.interval=constrain(int(readerPrefs.interval)*60,5,600);readerPrefs.minutes=0;}else{readerPrefs.interval=constrain((int(readerPrefs.interval)+59)/60,1,60);readerPrefs.minutes=1;}}
+   else readerPrefs.interval=constrain(int(readerPrefs.interval)+d,readerPrefs.minutes?1:5,readerPrefs.minutes?60:600);
+  }
+  else if(col==0){if(row==0)readerPrefs.family^=1;else if(row==4)readerPrefs.justify^=1;else if(row==5)readerPrefs.automatic^=1;else if(row==7)readerPrefs.indicator^=1;else if(row==8)readerPrefs.reset^=1;}
+  readerPrefsDirty=true;return true;
+ }
+ return false;
+}
+static bool readerTouch(int x,int y){
+ if(readerFull){readerToggleFull();return true;}
+ if(readerSettings)return readerSettingsTouch(x,y);
+ for(int i=0;i<5;i++)if(readerControl(i).contains(x,y)){
+  if(i==0)readerBackToFiles();
+  else if(readerReady){if(i==1)readerPrev();else if(i==2){readerSettings=true;readerSavePosition();}else if(i==3)readerToggleFull();else if(i==4)readerNext();}
+  return true;
+ }
+ return false;
+}
+static int readerRemaining(){
+ if(!readerPrefs.automatic||!readerDeadline)return -1;
+ int32_t left=int32_t(readerDeadline-millis());return max(0,int((left+999)/1000));
+}
+static void readerCountdown(){
+ if(!readerPrefs.indicator||readerSettings||!readerPrefs.automatic||!readerFrameReady)return;
+ int sec=readerRemaining();if(sec<0)return;
+ int bucket=(sec+4)/5*5;
+ if(bucket==readerShownSeconds)return;readerShownSeconds=bucket;
+ auto& d=M5.Display;int x=W-140,y=readerFull?H-19:422;
+ d.fillRect(x,y,132,16,TFT_WHITE);textAt("~"+String(bucket)+" s",x,y,2);
+}
+static void readerScreen(){
+ if(readerSettings){readerSettingsScreen();return;}
+ textAt("READER",24,82,3);textAt(filesShort(readerPath,86),180,88,1);
+ if(readerFrameReady)readerFrame.pushSprite(0,96);else textAt(tr(readerStatus.c_str()),24,190,3);
+ if(readerReady&&readerLength){
+  unsigned pct=readerEnd>=readerLength?100:unsigned(uint64_t(readerStart)*100/readerLength);
+  M5.Display.drawRect(24,423,430,10,TFT_BLACK);M5.Display.fillRect(26,425,426*pct/100,6,TFT_BLACK);
+  textAt(String(pct)+"% | "+(readerPrefs.automatic?"AUTO "+readerIntervalLabel():"AUTO OFF"),470,421,2);
+ }
+ const char* labels[]={tr("BACK"),tr("PREV"),tr("SETTINGS"),"FULL",tr("NEXT")};
+ for(int i=0;i<5;i++)if(i==0||readerReady)button(readerControl(i),labels[i]);
+ readerShownSeconds=-1;readerCountdown();
+}
+
 static void filesScreen(){
  if(faScreen())return;
  auto& d=M5.Display;
@@ -1300,7 +1579,7 @@ static void filesScreen(){
   textAt(name.substring(0,70),24,200,2);if(name.length()>70)textAt(name.substring(70),24,224,2);
   infoRow(260,tr("Type"),filesKind(filesSelected)+" / "+filesExt(filesSelected.name));
   infoRow(315,tr("Bytes"),String(filesSelected.bytes));
-  if(galleryFormat(filesSelected.name))button(galleryOpenButton(),tr("OPEN"));
+  if(galleryFormat(filesSelected.name)||readerIsTxt(filesSelected.name))button(galleryOpenButton(),tr("OPEN"));
   else textAt(tr("Opening in viewer: planned"),44,380,2);
   if(faAllowed(sdJoin(filesPath,filesSelected.name)))button({240,420,210,36},tr("MANAGE"));
   button(filesDetailBack(),tr("BACK"));return;
@@ -1328,7 +1607,7 @@ static void filesScreen(){
 }
 static bool filesTouch(int x,int y){
  if(faMode>=2)return faTouch(x,y);
- if(filesDetail){if(galleryFormat(filesSelected.name)&&galleryOpenButton().contains(x,y)){galleryOpen(sdJoin(filesPath,filesSelected.name));return true;}if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}if(Rect{240,420,210,36}.contains(x,y)&&faAllowed(sdJoin(filesPath,filesSelected.name))){faSource=sdJoin(filesPath,filesSelected.name);faFolder=false;faSize=filesSelected.bytes;filesDetail=false;faEpoch=sdAdminEpoch;faMode=2;return true;}return false;}
+ if(filesDetail){if(readerIsTxt(filesSelected.name)&&galleryOpenButton().contains(x,y)){readerOpen(sdJoin(filesPath,filesSelected.name));return true;}if(galleryFormat(filesSelected.name)&&galleryOpenButton().contains(x,y)){galleryOpen(sdJoin(filesPath,filesSelected.name));return true;}if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}if(Rect{240,420,210,36}.contains(x,y)&&faAllowed(sdJoin(filesPath,filesSelected.name))){faSource=sdJoin(filesPath,filesSelected.name);faFolder=false;faSize=filesSelected.bytes;filesDetail=false;faEpoch=sdAdminEpoch;faMode=2;return true;}return false;}
  if(!storageMounted)return false;
  if(faCanCreate()&&faNew().contains(x,y)){faBegin(1,"",true,0);return true;}
  if(faCanCreate()&&faManage().contains(x,y)){faMode=faMode==1?0:1;return true;}
@@ -1432,7 +1711,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.4.1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.0 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1462,14 +1741,15 @@ static Rect focusRects[56];static int focusCount=0;
 static void collectFocus(){
  focusCount=0;auto add=[](Rect r){if(focusCount<56)focusRects[focusCount++]=r;};
  if(setupActive){add(homeRect());return;}
- if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());add(galleryHomeButton());}
+ if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());add(galleryHomeButton());add(readerHomeButton());}
+ else if(page==readerPage){if(readerFull){focus=-1;return;}if(readerSettings){for(int row=0;row<9;row++){add(readerSettingButton(row,0));if(row==1||row==2||row==3||row==6)add(readerSettingButton(row,1));if(row==6)add(readerSettingButton(row,2));}add(readerSettingsDone());}else for(int i=0;i<5;i++)if(i==0||readerReady)add(readerControl(i));}
  else if(page==galleryPage){if(galleryFull){focus=-1;return;}for(unsigned i=0;i<8;i++)if(i<3||galleryReady)add(galleryControl(i));if(galleryReady&&galleryZoom)for(unsigned i=0;i<4;i++)add(galleryPanButton(i));}
  else if(page==filesPage){
   if(faMode==2){for(int i=0;i<4;i++)add(faMenuButton(i));}
   else if(faMode==3){for(int i=0;i<40;i++)add(faKey(i));for(int i=0;i<5;i++)add(faBottom(i));}
   else if(faMode==4){add(faMenuButton(0));add(faMenuButton(3));}
   else if(faMode==5)add(faMenuButton(0));
-  else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});if(galleryFormat(filesSelected.name))add(galleryOpenButton());}
+  else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});if(galleryFormat(filesSelected.name)||readerIsTxt(filesSelected.name))add(galleryOpenButton());}
   else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(faCanCreate()){add(faNew());add(faManage());}if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
  }
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
@@ -1479,7 +1759,7 @@ static void collectFocus(){
    if(radarMode==1){for(int i=0;i<3;i++)if(fresh(displayed[i]))add({26,161+i*100,908,88});}
    if(radarMode==2){add(radarNext());for(int j=0;j<6&&listStart+j<shownCount;j++)add({24,161+j*52,910,48});}
  }
- if(page)add(homeRect());if(page==filesPage&&faMode>=2)return;add(rotateRect());add(refreshRect());
+ if(page)add(homeRect());if((page==filesPage&&faMode>=2)||(page==readerPage&&readerSettings))return;add(rotateRect());add(refreshRect());
  if(focus>=focusCount)focus=-1;
 }
 static void drawSetup(){
@@ -1503,18 +1783,21 @@ void draw(){
   W=d.width(); H=d.height();
   if(!setupActive&&page==filesPage){if(faMode<2)filesPrepare();else if(!storageMounted){filesReset();filesPrepare();}}
   if(!setupActive&&page==galleryPage){galleryPrepare();if(!galleryReady)galleryFull=false;galleryViewport();}else if(galleryReady||galleryFrameReady)galleryRelease();
+  if(!setupActive&&page==readerPage){readerPrepare();if(!readerReady){readerFull=false;readerSettings=false;}readerViewport();}else if(readerData||readerReady)readerRelease();
   d.startWrite();
   d.fillScreen(TFT_WHITE);
+  if(!setupActive&&page==readerPage&&readerFull&&readerFrameReady){readerFrame.pushSprite(0,0);readerShownSeconds=-1;readerCountdown();focus=-1;collectFocus();d.endWrite();return;}
   if(!setupActive&&page==galleryPage&&galleryFull&&galleryFrameReady){galleryFrame.pushSprite(0,0);focus=-1;collectFocus();d.endWrite();return;}
   uiLang=globalLang();drawHeader();
-  if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else if(page==galleryPage)galleryScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
+  if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else if(page==galleryPage)galleryScreen();else if(page==readerPage)readerScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
   uiLang=globalLang();
   d.drawFastHLine(20,H-50,W-40,TFT_BLACK);
   if(setupActive)button(homeRect(),tr("CANCEL"));
   else if(page)button(homeRect(),tr("HOME"));
-  else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");}
-  if(!setupActive&&!(page==filesPage&&faMode>=2)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.4.1 | 180 deg":"v0.4.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");button(readerHomeButton(),"READER");}
+  if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.0 | 180 deg":"v0.5.0 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.0",510,H-34,1);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -1569,15 +1852,18 @@ static void stopSetup(){
 }
 static void activateAt(int x,int y){
  if(setupActive){if(homeRect().contains(x,y)&&!rebootAt)stopSetup();return;}
+ if(page==readerPage&&(readerFull||readerSettings)){if(readerSettings&&homeRect().contains(x,y)){page=0;readerRelease();focus=-1;draw();}else if(readerTouch(x,y)){focus=-1;draw();}return;}
  if(page==galleryPage&&galleryFull){galleryTouch(x,y);focus=-1;draw();return;}
  if(page==filesPage&&faMode>=2){if(homeRect().contains(x,y)){filesReset();page=0;focus=-1;draw();}else if(faTouch(x,y)){focus=-1;draw();}return;}
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
- else if(refreshRect().contains(x,y)){if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}draw();}
+ else if(refreshRect().contains(x,y)){if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}if(page==readerPage){String p=readerPath;readerOpen(p);}draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
  else if(page==4&&radarTouch(x,y)){focus=-1;draw();}
  else if(page==galleryPage&&galleryTouch(x,y)){focus=-1;draw();}
+ else if(page==readerPage&&readerTouch(x,y)){focus=-1;draw();}
+ else if(!page&&readerHomeButton().contains(x,y)){page=filesPage;filesEnter();filesPath="/multipanel/books";focus=-1;draw();}
  else if(!page&&galleryHomeButton().contains(x,y)){page=filesPage;filesEnter();filesPath="/multipanel/images";focus=-1;draw();}
  else if(page==filesPage&&filesTouch(x,y)){focus=-1;draw();}
  else if(!page&&filesHomeButton().contains(x,y)){page=filesPage;filesEnter();focus=-1;draw();}
@@ -1649,15 +1935,24 @@ void loop(){
   static uint32_t bStart=0;static bool bDown=false,bLong=false;
   if(M5.BtnB.wasPressed()){bStart=millis();bDown=true;bLong=false;}
   if(bDown&&M5.BtnB.isPressed()&&!bLong&&millis()-bStart>=800){bLong=true;if(setupActive){if(!rebootAt)stopSetup();}else{page=0;focus=-1;draw();}}
-  if(M5.BtnB.wasReleased()&&bDown){bDown=false;if(!bLong){if(page==galleryPage&&galleryFull){galleryToggleFull();focus=-1;draw();}else if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];activateAt(r.x+r.w/2,r.y+r.h/2);}else{focus=0;draw();}}}
+  if(M5.BtnB.wasReleased()&&bDown){bDown=false;if(!bLong){if(page==readerPage&&readerFull){readerToggleFull();focus=-1;draw();}else if(page==galleryPage&&galleryFull){galleryToggleFull();focus=-1;draw();}else if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];activateAt(r.x+r.w/2,r.y+r.h/2);}else{focus=0;draw();}}}
   int delta=M5.BtnA.wasPressed()?-1:(M5.BtnC.wasPressed()?1:0);
   if(rotation==3)delta=-delta;
-  if(delta&&page==galleryPage&&galleryFull){if(galleryAdjacent(delta)){focus=-1;draw();}}
+  if(delta&&page==readerPage&&readerFull){if(delta>0?readerNext():readerPrev()){focus=-1;draw();}}
+  else if(delta&&page==galleryPage&&galleryFull){if(galleryAdjacent(delta)){focus=-1;draw();}}
   else if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
   if(!setupActive&&page==filesPage&&faMode>=2&&(!storageMounted||faEpoch!=sdAdminEpoch)&&faMode!=5){filesReset();focus=-1;draw();}
   if(!setupActive&&page==galleryPage&&galleryReady&&(!storageMounted||galleryEpoch!=sdAdminEpoch)){focus=-1;draw();}
   if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
-  if(!rebootAt&&!sdUploadSeen&&!usbPutActive&&!(page==galleryPage&&galleryFull))panelClockPoll();
+  if(!setupActive&&page==readerPage&&readerReady&&(!storageMounted||readerEpoch!=sdAdminEpoch)){focus=-1;draw();}
+  if(page==readerPage&&readerReady&&!rebootAt&&!sdUploadSeen&&!usbPutActive){
+   uint32_t now=millis();
+   if(readerPositionDirty&&((!readerPrefs.automatic&&now-readerChangedAt>=5000UL)||now-readerLastSave>=60000UL))readerSavePosition();
+   if(readerPrefsDirty&&!readerSettings)readerSavePrefs();
+   if(!readerSettings&&readerPrefs.automatic&&readerFrameReady&&readerDeadline&&int32_t(now-readerDeadline)>=0){if(readerNext(true)){focus=-1;draw();}else{readerPrefs.automatic=0;readerPrefsDirty=true;draw();}}
+   else if(!readerSettings&&readerPrefs.automatic&&readerPrefs.indicator&&readerFrameReady&&readerShownSeconds!=(readerRemaining()+4)/5*5){M5.Display.startWrite();readerCountdown();M5.Display.endWrite();}
+  }
+  if(!rebootAt&&!sdUploadSeen&&!usbPutActive&&!(page==galleryPage&&galleryFull)&&!(page==readerPage&&readerFull))panelClockPoll();
   delay(30);
 }
