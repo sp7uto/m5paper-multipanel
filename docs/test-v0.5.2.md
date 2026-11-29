@@ -1,0 +1,6 @@
+# v0.5.2 — NAVIGATION & TOC hardware acceptance
+
+Owner confirms 33/33 checklist items: reference EPUB opens, GO TO, beginning/end, percent/position jumps, previous/next chapter, RETURN TO PLACE, TOC and nested sections, chapter selection, underlined links, notes and backlinks, cross-chapter links, index links, fullscreen links, book/chapter progress, position indicator, disabled indicator, fullscreen progress and persistence, portrait navigation, joystick, AUTO PAGE pause in GO TO, resume, typography, TXT, GALLERY+, clock/APRS, no observed hangs. Accepted within tested scope. NCX-only books, metadata capacity and malformed books were not independently tested on hardware.
+
+## Follow-up: v0.5.2.1 TOUCH NAVIGATION
+Owner requests Kindle-style tapping left/right side to turn pages regardless of orientation. Proposed logical display zones: left 25% PREV, right 25% NEXT, middle 50% retains fullscreen toggle/controls access. Resolved hyperlink hit takes precedence over page zones. Restrict zones to reading viewport; settings, TOC, GO TO, header/footer and explicit buttons keep their own actions. Preserve joystick, AUTO PAGE timer policy and saved reading position. Test in both orientations and fullscreen/normal views, including first/last page and link precedence. This commit records requirements only; no firmware changes.
