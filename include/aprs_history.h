@@ -5,7 +5,7 @@
 #include <time.h>
 #include "aprs.h"
 
-extern const uint8_t rootca_crt_bundle_start[] asm("_binary_data_cert_x509_crt_bundle_bin_start");
+#include "generated_aprs_roots.h"
 
 // Public map query only; never transmit. No credentials or insecure TLS fallback.
 class HistoryBuffer : public Stream {
@@ -74,7 +74,7 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  IPAddress resolved;
  if(!WiFi.hostByName("openaprs.ai",resolved)){historySetError("DNS resolution failed");return -2;}
  WiFiClientSecure tls;
- tls.setCACertBundle(rootca_crt_bundle_start);
+ tls.setCACert(aprsRootsPem);
  tls.setHandshakeTimeout(12);
  HTTPClient http;
  if(!http.begin(tls,"https://openaprs.ai/api/graphql")){historySetError("HTTP client initialization failed");return -1;}

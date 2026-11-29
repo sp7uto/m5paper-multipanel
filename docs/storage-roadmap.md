@@ -4,7 +4,7 @@ Owner confirmed an 8 GB microSD card installed in M5Paper v1.1. This is a propos
 
 ## Stage 1 — v0.1.9 candidate, after v0.1.8 acceptance
 - Verify board-specific SD wiring and initialization against official M5Paper v1.1 documentation and M5Unified compatibility.
-- Detect/mount existing card without formatting, repartitioning, repair or deletion. Inspect filesystem, total/used/free capacity and mount status. Owner subsequently confirmed the 8 GB card is empty and authorized use. v0.1.9 extends the first test to a bounded write/readback in /multipanel/storage-test.txt, without formatting or overwriting existing files. Hardware acceptance pending.
+- Detect/mount existing card without formatting, repartitioning, repair or deletion. Inspect filesystem, total/used/free capacity and mount status. Owner subsequently confirmed the 8 GB card is empty and authorized use. v0.1.9 extends the first test to a bounded write/readback in /multipanel/storage-test.txt, without formatting or overwriting existing files. Hardware acceptance passed (see docs/test-v0.1.9.md).
 - SYSTEM/STORAGE and authenticated LAN diagnostics: card presence/mount status, capacity, free space, errors. Failure or missing card must not block other modules.
 
 ## Stage 2 — controlled writes, only after stage 1 passes

@@ -77,13 +77,86 @@ static void aprsDiagnostics(){
 }
 static void storageDiagnostics(){
  if(!setupAuthorized())return;
- String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel STORAGE</title><h1>STORAGE</h1><p><a href='/'>SETUP</a></p><pre>";
+ String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel STORAGE</title><h1>STORAGE</h1><p><a href='/'>SETUP</a> | <a href='/files'>SD card / Karta SD</a></p><pre>";
  h+="SD_MOUNTED="+String(storageMounted?1:0)+"\nSD_TYPE="+storageType+"\nSD_CARD_MIB="+storageMiB(storageCardBytes)+"\nSD_TOTAL_MIB="+storageMiB(storageTotalBytes)+"\nSD_USED_MIB="+storageMiB(storageUsedBytes)+"\nSD_FREE_MIB="+storageMiB(storageFree())+"\nSD_TEST_OK="+String(storageVerified?1:0)+"\nSD_STATUS="+storageStatus+"\nSD_TEST_FILE=/multipanel/storage-test.txt</pre><p>Boot snapshot / Stan przy uruchomieniu. No automatic formatting.</p></html>";
  server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
 }
+// SD-only read-only browser. All calls run on the main task; no SD access
+// from APRS tasks. Reject ambiguous FAT path segments and escape HTML/URLs.
+static bool sdPathValid(const String& p){
+ if(!p.length()||p.length()>240||p[0]!='/')return false;
+ if(p=="/")return true;
+ if(p.endsWith("/"))return false;
+ int start=1;
+ for(unsigned i=1;i<=p.length();i++){
+  if(i==p.length()||p[i]=='/'){
+   String part=p.substring(start,i);
+   if(!part.length()||part=="."||part==".."||part.endsWith(".")||part.endsWith(" "))return false;
+   start=i+1;
+  }else{unsigned char c=p[i];if(c<32||c==127||c=='\\'||c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|')return false;}
+ }
+ return true;
+}
+static String sdUrl(const String& p){
+ const char* hex="0123456789ABCDEF";String out;
+ for(unsigned i=0;i<p.length();i++){
+  unsigned char c=p[i];
+  if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.')out+=char(c);
+  else{out+='%';out+=hex[c>>4];out+=hex[c&15];}
+ }
+ return out;
+}
+static void storageBrowse(){
+ if(!setupAuthorized())return;
+ if(!storageMounted){server.send(503,"text/plain","SD not mounted");return;}
+ String path=server.hasArg("p")?server.arg("p"):"/";
+ if(!sdPathValid(path)){server.send(400,"text/plain","Invalid SD path");return;}
+ String pageArg=server.hasArg("page")?server.arg("page"):"0";
+ if(!pageArg.length()||pageArg.length()>3){server.send(400,"text/plain","Invalid page");return;}
+ for(unsigned i=0;i<pageArg.length();i++)if(pageArg[i]<'0'||pageArg[i]>'9'){server.send(400,"text/plain","Invalid page");return;}
+ unsigned pg=pageArg.toInt();if(pg>100){server.send(400,"text/plain","Page limit");return;}
+ File dir=SD.open(path,FILE_READ);
+ if(!dir||!dir.isDirectory()){dir.close();server.send(404,"text/plain","Directory not found");return;}
+ String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>SD files</title><style>body{font:16px system-ui;max-width:850px;margin:24px auto;padding:12px}table{border-collapse:collapse;width:100%}td,th{padding:8px;text-align:left;border-bottom:1px solid #bbb;overflow-wrap:anywhere}</style><h1>"+String(webTr("SD card","Karta SD"))+"</h1><p><a href='/'>SETUP</a> | <a href='/storage'>STORAGE</a> | <a href='/files'>/</a></p><p>"+esc(path)+"</p>";
+ if(path!="/"){int slash=path.lastIndexOf('/');String parent=slash==0?"/":path.substring(0,slash);h+="<p><a href='/files?p="+sdUrl(parent)+"'>..</a></p>";}
+ h+="<table><tr><th>"+String(webTr("Name","Nazwa"))+"</th><th>"+webTr("Bytes","Bajty")+"</th><th>"+webTr("Action","Operacja")+"</th></tr>";
+ unsigned index=0,listed=0;bool more=false;
+ while(true){
+  File entry=dir.openNextFile();if(!entry)break;
+  if(index++<pg*30U){entry.close();if(index%32==0)delay(1);continue;}
+  if(listed>=30){more=true;entry.close();break;}
+  String name=entry.name();int slash=name.lastIndexOf('/');if(slash>=0)name=name.substring(slash+1);
+  String child=(path=="/"?String("/"):path+"/")+name;
+  bool folder=entry.isDirectory();
+  if(sdPathValid(child)){
+   h+="<tr><td>"+esc(name)+(folder?"/":"")+"</td><td>"+(folder?String("-"):String((unsigned long)entry.size()))+"</td><td><a href='"+(folder?String("/files?p="):String("/sd-download?p="))+sdUrl(child)+"'>"+(folder?webTr("Open","Otwórz"):webTr("Download","Pobierz"))+"</a></td></tr>";
+  }
+  listed++;entry.close();
+ }
+ dir.close();h+="</table><p>";
+ if(pg)h+="<a href='/files?p="+sdUrl(path)+"&amp;page="+String(pg-1)+"'>"+webTr("Previous","Poprzednia")+"</a> ";
+ if(more&&pg<100)h+="<a href='/files?p="+sdUrl(path)+"&amp;page="+String(pg+1)+"'>"+webTr("Next","Następna")+"</a>";
+ h+="</p><p>"+String(webTr("Read-only preview. Download limit: 16 MiB.","Etap odczytu. Limit pobierania: 16 MiB."))+"</p></html>";
+ server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
+}
+static void storageDownload(){
+ if(!setupAuthorized())return;
+ if(!storageMounted){server.send(503,"text/plain","SD not mounted");return;}
+ String path=server.arg("p");if(!sdPathValid(path)||path=="/"){server.send(400,"text/plain","Invalid SD file path");return;}
+ File f=SD.open(path,FILE_READ);
+ if(!f||f.isDirectory()){f.close();server.send(404,"text/plain","File not found");return;}
+ if(f.size()>16UL*1024*1024){f.close();server.send(413,"text/plain","Download exceeds 16 MiB preview limit");return;}
+ String name=path.substring(path.lastIndexOf('/')+1);
+ server.sendHeader("Cache-Control","no-store");
+ server.sendHeader("X-Content-Type-Options","nosniff");
+ server.sendHeader("Content-Disposition","attachment; filename=\"download.bin\"; filename*=UTF-8''"+sdUrl(name));
+ size_t expected=f.size();size_t sent=server.streamFile(f,"application/octet-stream");f.close();
+ if(sent!=expected)Serial.println("SD_DOWNLOAD_INCOMPLETE");
+}
+
 static void setupForm(){
  if(!setupAuthorized())return;
- String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel Setup</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>MultiPanel SETUP</h1><p><a href='/aprs'>APRS diagnostics / Diagnostyka APRS</a> | <a href='/storage'>STORAGE</a></p>";
+ String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel Setup</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>MultiPanel SETUP</h1><p><a href='/aprs'>APRS diagnostics / Diagnostyka APRS</a> | <a href='/storage'>STORAGE</a> | <a href='/files'>"+String(webTr("SD card","Karta SD"))+"</a></p>";
  h+="<form method=post action=/language><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+webTr("Language / Język","Język / Language")+"</legend><label>"+webTr("Global language","Język globalny")+langSelect("lg",localeConfig[0],false)+"</label>";
  const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER"};
  for(int i=0;i<8;i++)h+="<label>"+String(ids[i])+langSelect("lm"+String(i),localeConfig[i+1],true)+"</label>";
@@ -276,7 +349,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.1.9 - UI preview");
+    infoRow(195,tr("Firmware"),"0.2.0 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -345,7 +418,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.1.9 | 180 deg":"v0.1.9 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.2.0 | 180 deg":"v0.2.0 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -439,6 +512,8 @@ void setup(){
   server.on("/save",HTTP_POST,saveSetup);
   server.on("/aprs",HTTP_GET,aprsDiagnostics);
   server.on("/storage",HTTP_GET,storageDiagnostics);
+  server.on("/files",HTTP_GET,storageBrowse);
+  server.on("/sd-download",HTTP_GET,storageDownload);
   server.on("/language",HTTP_POST,saveLocale);
   aprsConfigLock=xSemaphoreCreateMutex();
   if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}
