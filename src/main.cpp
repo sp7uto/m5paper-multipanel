@@ -14,6 +14,8 @@
 #include "aprs_cache.h"
 #include "multipanel_locale.h"
 #include "reader_fonts_generated.h"
+#include <esp32/rom/miniz.h>
+#include "reader_epub.h"
 
 Preferences prefs;
 WebServer server(80);
@@ -688,7 +690,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.0.1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1314,6 +1316,20 @@ static String readerPath,readerStatus,readerKey;
 static M5Canvas readerFrame(&M5.Display);
 static int readerShownSeconds=-1;
 static bool readerIsTxt(const String& name){return filesExt(name)=="TXT";}
+static bool readerIsEpub(const String& name){return filesExt(name)=="EPUB";}
+static bool readerSupported(const String& name){return readerIsTxt(name)||readerIsEpub(name);}
+static bool epubFileRead(void* ctx,uint32_t off,void* dest,size_t size){
+ File& f=*static_cast<File*>(ctx);
+ if(!f.seek(off))return false;
+ size_t done=0;while(done<size){size_t chunk=min(size-done,size_t(4096));if(f.read(static_cast<uint8_t*>(dest)+done,chunk)!=chunk)return false;done+=chunk;delay(1);}return true;
+}
+static void* epubAlloc(size_t n){return heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);}
+static bool epubInflate(const uint8_t* in,size_t packed,uint8_t* out,size_t plain){
+ return tinfl_decompress_mem_to_mem(out,plain,in,packed,TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF)==plain;
+}
+static uint32_t epubCRC(const uint8_t* p,size_t n){return uint32_t(mz_crc32(0,p,n));}
+static void epubYield(){delay(1);}
+
 static bool readerPrefsValid(const ReaderPrefs& p){
  return p.version==1&&p.family<readerFamilyCount&&p.size<7&&p.leading<5&&p.margin<8&&p.justify<2&&p.automatic<2&&p.minutes<2&&p.indicator<2&&p.reset<2&&p.interval>=(p.minutes?1:5)&&p.interval<=(p.minutes?60:600);
 }
@@ -1370,17 +1386,26 @@ static void readerPrepare(){
  if(!storageMounted||readerEpoch!=sdAdminEpoch){readerRelease();readerDirty=false;readerStatus="SD changed - reopen book";return;}
  if(!readerDirty)return;readerDirty=false;
  File f=SD.open(readerPath,FILE_READ);
- if(!readerIsTxt(readerPath)||!sdPathValid(readerPath)||!f||f.isDirectory()){f.close();readerStatus="Book unavailable";return;}
- size_t n=f.size();if(!n||n>readerMax){f.close();readerStatus="TXT size limit";return;}
- readerData=static_cast<uint8_t*>(heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
- if(!readerData){f.close();readerStatus="PSRAM unavailable";return;}
- uint32_t got=0;while(got<n){size_t count=min(size_t(n-got),size_t(4096));if(f.read(readerData+got,count)!=count)break;got+=count;delay(1);}f.close();
+ if(!readerSupported(readerPath)||!sdPathValid(readerPath)||!f||f.isDirectory()){f.close();readerStatus="Book unavailable";return;}
+ size_t n=f.size();uint32_t got=0;
+ if(readerIsEpub(readerPath)){
+  if(!n||n>mp_epub::ArchiveMax){f.close();readerStatus="EPUB archive limit";return;}
+  const mp_epub::IO io{&f,epubFileRead,epubAlloc,free,epubInflate,epubCRC,epubYield};
+  auto result=mp_epub::read(io,n);f.close();
+  if(!result.data){readerStatus=result.error;Serial.println("MP_EPUB_ERROR="+readerStatus);return;}
+  readerData=result.data;n=got=result.length;Serial.printf("MP_EPUB_OPEN=OK,%u,%lu\n",result.chapters,(unsigned long)n);
+ }else{
+  if(!n||n>readerMax){f.close();readerStatus="TXT size limit";return;}
+  readerData=static_cast<uint8_t*>(heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+  if(!readerData){f.close();readerStatus="PSRAM unavailable";return;}
+  while(got<n){size_t count=min(size_t(n-got),size_t(4096));if(f.read(readerData+got,count)!=count)break;got+=count;delay(1);}f.close();
+ }
  readerLength=n;readerFirst=0;
  if(n>=3&&readerData[0]==0xef&&readerData[1]==0xbb&&readerData[2]==0xbf)readerFirst=3;
  bool valid=got==n&&readerFirst<n;
  if(valid)for(uint32_t at=readerFirst;at<n;){uint32_t cp=readerDecode(at,n);if(cp==0xffffffff||cp==0||(cp<32&&cp!=9&&cp!=10&&cp!=13)){valid=false;break;}if((at&4095)==0)delay(1);}
- if(!valid){readerRelease();readerStatus="Invalid UTF-8 TXT";return;}
- // Full content + exact path identity prevents resuming a changed/replaced book.
+ if(!valid){readerRelease();readerStatus=readerIsEpub(readerPath)?"EPUB invalid UTF-8":"Invalid UTF-8 TXT";return;}
+ // Full normalized text + exact path identity; TXT byte identity unchanged.
  mbedtls_sha256_context ctx;mbedtls_sha256_init(&ctx);
  int result=mbedtls_sha256_starts_ret(&ctx,0);
  if(!result)result=mbedtls_sha256_update_ret(&ctx,(const unsigned char*)readerPath.c_str(),readerPath.length()+1);
@@ -1615,7 +1640,7 @@ static void filesScreen(){
   textAt(name.substring(0,70),24,200,2);if(name.length()>70)textAt(name.substring(70),24,224,2);
   infoRow(260,tr("Type"),filesKind(filesSelected)+" / "+filesExt(filesSelected.name));
   infoRow(315,tr("Bytes"),String(filesSelected.bytes));
-  if(galleryFormat(filesSelected.name)||readerIsTxt(filesSelected.name))button(galleryOpenButton(),tr("OPEN"));
+  if(galleryFormat(filesSelected.name)||readerSupported(filesSelected.name))button(galleryOpenButton(),tr("OPEN"));
   else textAt(tr("Opening in viewer: planned"),44,380,2);
   if(faAllowed(sdJoin(filesPath,filesSelected.name)))button({240,420,210,36},tr("MANAGE"));
   button(filesDetailBack(),tr("BACK"));return;
@@ -1643,7 +1668,7 @@ static void filesScreen(){
 }
 static bool filesTouch(int x,int y){
  if(faMode>=2)return faTouch(x,y);
- if(filesDetail){if(readerIsTxt(filesSelected.name)&&galleryOpenButton().contains(x,y)){readerOpen(sdJoin(filesPath,filesSelected.name));return true;}if(galleryFormat(filesSelected.name)&&galleryOpenButton().contains(x,y)){galleryOpen(sdJoin(filesPath,filesSelected.name));return true;}if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}if(Rect{240,420,210,36}.contains(x,y)&&faAllowed(sdJoin(filesPath,filesSelected.name))){faSource=sdJoin(filesPath,filesSelected.name);faFolder=false;faSize=filesSelected.bytes;filesDetail=false;faEpoch=sdAdminEpoch;faMode=2;return true;}return false;}
+ if(filesDetail){if(readerSupported(filesSelected.name)&&galleryOpenButton().contains(x,y)){readerOpen(sdJoin(filesPath,filesSelected.name));return true;}if(galleryFormat(filesSelected.name)&&galleryOpenButton().contains(x,y)){galleryOpen(sdJoin(filesPath,filesSelected.name));return true;}if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}if(Rect{240,420,210,36}.contains(x,y)&&faAllowed(sdJoin(filesPath,filesSelected.name))){faSource=sdJoin(filesPath,filesSelected.name);faFolder=false;faSize=filesSelected.bytes;filesDetail=false;faEpoch=sdAdminEpoch;faMode=2;return true;}return false;}
  if(!storageMounted)return false;
  if(faCanCreate()&&faNew().contains(x,y)){faBegin(1,"",true,0);return true;}
  if(faCanCreate()&&faManage().contains(x,y)){faMode=faMode==1?0:1;return true;}
@@ -1747,7 +1772,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.0.1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1790,7 +1815,7 @@ static void collectFocus(){
   else if(faMode==3){for(int i=0;i<40;i++)add(faKey(i));for(int i=0;i<5;i++)add(faBottom(i));}
   else if(faMode==4){add(faMenuButton(0));add(faMenuButton(3));}
   else if(faMode==5)add(faMenuButton(0));
-  else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});if(galleryFormat(filesSelected.name)||readerIsTxt(filesSelected.name))add(galleryOpenButton());}
+  else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});if(galleryFormat(filesSelected.name)||readerSupported(filesSelected.name))add(galleryOpenButton());}
   else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(faCanCreate()){add(faNew());add(faManage());}if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
  }
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
@@ -1840,8 +1865,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");button(readerHomeButton(),"READER");}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.0.1 | 180 deg":"v0.5.0.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.0.1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.1 | 180 deg":"v0.5.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
