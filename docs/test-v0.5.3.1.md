@@ -1,0 +1,3 @@
+# v0.5.3.1 — hardware acceptance
+Owner confirms 23/23 checks: preserved global and prior module language settings; gallery and reader in SETUP; inherit, explicit PL/EN and restart persistence; Polish home names and viewer controls, reader settings, GO TO/TOC, bookmarks, search and progress; both orientations; preserved bookmarks and larger fullscreen bookmark symbol; navigation, gallery, clock, APRS and no observed hangs. Completes prior v0.5.3 unconfirmed fullscreen icon test.
+Owner notes portrait button fonts appear too thin/jagged compared with previous English UI; web MultiPanel SETUP should use MultiPanel USTAWIENIA when global PL. Follow-up v0.5.3.2 addresses those issues. No independent exhaustive localization or long-duration stress test.

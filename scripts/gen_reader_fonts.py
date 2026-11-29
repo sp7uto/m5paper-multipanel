@@ -16,7 +16,8 @@ out = ["#pragma once", "#include <stdint.h>",
        "static const uint16_t readerExtra[]={"+",".join(map(str,extra))+"};"]
 names = []
 out.append("static const char* const readerFamilyNames[]={"+",".join('"'+name+'"' for name,_ in families)+"};")
-for family, (family_name, filename) in enumerate(families):
+ui_names = []
+for family, (family_name, filename) in enumerate(families + [("DejaVu Sans Bold UI","DejaVuSans-Bold.ttf")]):
     matches = sorted(font_dir.rglob(filename))
     if not matches:
         raise RuntimeError("Missing font: "+filename)
@@ -24,7 +25,7 @@ for family, (family_name, filename) in enumerate(families):
     with TTFont(path) as tt:
         cmap = tt.getBestCmap()
         assert all(ord(c) in cmap and cmap[ord(c)] != ".notdef" for c in "ĄĆĘŁŃÓŚŹŻąćęłńóśźż"), family_name
-    for size in sizes:
+    for size in (sizes if family < len(families) else [16, 20, 24]):
         font = ImageFont.truetype(str(path), size)
         boxes = [font.getbbox(chr(cp), anchor="ls") for cp in points]
         top = min(b[1] for b in boxes)
@@ -42,12 +43,14 @@ for family, (family_name, filename) in enumerate(families):
             glyphs.append("{%d,%d}" % (len(bits), width))
             bits.extend(im.tobytes())
         name = f"rf_{family}_{size}"
-        names.append("{"+name+"_g,"+name+"_b,"+str(height)+"}")
+        (names if family < len(families) else ui_names).append("{"+name+"_g,"+name+"_b,"+str(height)+"}")
         out.append("static const ReaderGlyph "+name+"_g[]={"+",".join(glyphs)+"};")
         out.append("static const uint8_t "+name+"_b[]={")
         out.extend(",".join(map(str,bits[i:i+48]))+"," for i in range(0,len(bits),48))
         out.append("};")
 out.append("static const ReaderFont readerFonts[]={"+",".join(names)+"};")
+assert len(names) == 49 and len(ui_names) == 3
+out.append("static const ReaderFont readerButtonFonts[]={"+",".join(ui_names)+"};")
 dest = root / "include" / "reader_fonts_generated.h"
 content = "\n".join(out)+"\n"
 if not dest.exists() or dest.read_text() != content:
