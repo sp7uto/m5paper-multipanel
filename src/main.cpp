@@ -156,7 +156,8 @@ void infoRow(int y,const char* label,const String& value){
 
 static uint8_t radarMode=0;
 static char selectedCall[16]={};
-static uint32_t radarDrawAt=0;
+static uint32_t radarDrawAt=0, radarRevision=0;
+static bool radarOnline=false;
 static AprsStation displayed[24];
 static int shownSlots[24],shownCount=0, listStart=0;
 static Rect radarTab(int i){return {24+150*i,82,140,34};}
@@ -175,7 +176,7 @@ static void stationIcon(const AprsStation& p,int x,int y){
  else d.fillCircle(x,y,4,TFT_BLACK);
 }
 static void radarScreen(){
- auto& d=M5.Display;radarDrawAt=millis();aprsSnapshot(displayed);
+ auto& d=M5.Display;radarDrawAt=millis();radarRevision=aprsRevision.load();radarOnline=aprsOnline.load();aprsSnapshot(displayed);
  shownCount=0;
  for(int i=3;i<24;i++)if(fresh(displayed[i]))shownSlots[shownCount++]=i;
  // Include watched stations inside the local radius, without duplicating calls.
@@ -189,6 +190,7 @@ static void radarScreen(){
  if(!ssid.length()){textAt(tr("Configure Wi-Fi in SYSTEM > SETUP"),35,125,2);}
  else if(!aprsCall.length()){textAt(tr("Set APRS login in SYSTEM > SETUP"),35,125,2);}
  else textAt(String(aprsRadius,0)+" km | "+String(shownCount)+tr(" local | age <= 30 min"),35,125,2);
+ textAt("RX "+String(aprsRx.load())+" POS "+String(aprsPositions.load())+" OK "+String(aprsAccepted.load())+" FIL "+String(aprsRejected.load()),520,125,2);
  if(radarMode==0){
    const int cx=238,cy=317,rr=146;
    for(int r=rr/3;r<=rr;r+=rr/3)d.drawCircle(cx,cy,r,TFT_BLACK);
@@ -232,7 +234,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.1.4 - UI preview");
+    infoRow(195,tr("Firmware"),"0.1.5 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -291,7 +293,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.1.4 | 180 deg":"v0.1.4 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.1.5 | 180 deg":"v0.1.5 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -309,13 +311,26 @@ void rotatePanel(){
   Serial.printf("ROTATION=%u SAVED=%d\n",rotation,rotationSaved);
 }
 
+static bool prepareSetupPassword(){
+ if(!prefs.begin("multipanel",false))return false;
+ String saved=prefs.getString("setup_pin","");
+ bool valid=saved.length()==8;
+ for(unsigned i=0;i<saved.length();i++)if(saved[i]<'0'||saved[i]>'9')valid=false;
+ if(!valid){
+   saved=String(10000000UL+(esp_random()%90000000UL));
+   valid=prefs.putString("setup_pin",saved)==saved.length()&&prefs.getString("setup_pin","")==saved;
+ }
+ prefs.end();
+ if(valid)apPassword=saved;
+ return valid;
+}
 static void startSetup(){
  if(setupActive)return;
+ if(!prepareSetupPassword()){Serial.println("SETUP_PIN_NVS_ERROR");return;}
  aprsPause=true;
  if(serverStarted){server.stop();serverStarted=false;}
  WiFi.disconnect(false,false);WiFi.mode(WIFI_AP);
- char buf[17];snprintf(buf,sizeof(buf),"%08lx%04lx",(unsigned long)esp_random(),(unsigned long)(esp_random()&0xffff));
- apPassword=buf;snprintf(buf,sizeof(buf),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());setupNonce=buf;
+ char buf[17];snprintf(buf,sizeof(buf),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());setupNonce=buf;
  apName="MultiPanel-Setup-"+String((uint32_t)ESP.getEfuseMac()&0xffff,HEX);
  if(!WiFi.softAP(apName.c_str(),apPassword.c_str(),1,0,1)){WiFi.mode(WIFI_STA);if(ssid.length())WiFi.begin(ssid.c_str(),password.c_str());aprsPause=false;Serial.println("SETUP_AP_FAILED");return;}
  connected=false;setupActive=true;setupStarted=millis();focus=-1;server.begin();serverStarted=true;draw();
@@ -359,7 +374,7 @@ void setup(){
   WiFi.mode(WIFI_STA);
   if(ssid.length())WiFi.begin(ssid.c_str(),password.c_str());
   connected=WiFi.status()==WL_CONNECTED;
-  server.on("/",HTTP_GET,[](){if(setupActive)setupForm();else server.send(200,"text/plain","M5Paper MultiPanel - UI preview 0.1.4");});
+  server.on("/",HTTP_GET,[](){if(setupActive)setupForm();else server.send(200,"text/plain","M5Paper MultiPanel - UI preview 0.1.5");});
   server.on("/save",HTTP_POST,saveSetup);
   server.on("/language",HTTP_POST,saveLocale);
   xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);
@@ -380,8 +395,9 @@ void loop(){
   if(bDown&&M5.BtnB.isPressed()&&!bLong&&millis()-bStart>=800){bLong=true;if(setupActive){if(!rebootAt)stopSetup();}else{page=0;focus=-1;draw();}}
   if(M5.BtnB.wasReleased()&&bDown){bDown=false;if(!bLong){if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];activateAt(r.x+r.w/2,r.y+r.h/2);}else{focus=0;draw();}}}
   int delta=M5.BtnA.wasPressed()?-1:(M5.BtnC.wasPressed()?1:0);
+  if(rotation==3)delta=-delta;
   if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
-  if(!setupActive&&page==4&&millis()-radarDrawAt>=300000UL)draw();
+  if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
   delay(30);
 }

@@ -8,6 +8,7 @@
 static String aprsCall, aprsWatch[3];
 static float aprsRadius=15, aprsLat=51.590748, aprsLon=18.736974;
 static bool aprsAll=false;
+static std::atomic<uint32_t> aprsRx(0),aprsPositions(0),aprsAccepted(0),aprsRejected(0),aprsRevision(0);
 static std::atomic<bool> aprsRefresh(false),aprsOnline(false),aprsPause(false);
 struct AprsStation {char call[16]={};float lat=0,lon=0,km=0,bearing=0,speed=NAN,course=NAN,altitude=NAN;uint32_t seen=0;char symbol=0,table=0;};
 static AprsStation aprsStations[24];
@@ -52,19 +53,23 @@ static bool aprsDecode(const String& s,AprsStation& p){
 static int aprsWatchIndex(const char* c){for(int i=0;i<3;i++)if(aprsWatch[i].length()&&aprsWatch[i]==c)return i;return -1;}
 static bool aprsMobile(char c){return c=='>'||c=='b'||c=='['||c=='j'||c=='k'||c=='v'||c=='u'||c=='s'||c=='<'||c=='^'||c=='R';}
 static void aprsPacket(const String& packet){
- int gt=packet.indexOf('>'),colon=packet.indexOf(':');if(gt<=0||colon<=gt||gt>15)return;
- String call=packet.substring(0,gt);if(!aprsValidCall(call))return;
- AprsStation p;if(!aprsDecode(packet.substring(colon+1),p))return;
+ aprsRx.fetch_add(1);
+ String frame=packet;
+ for(int n=0;n<2;n++){int c=frame.indexOf(':');if(c>=0&&frame[c+1]=='}')frame=frame.substring(c+2);else break;}
+ int gt=frame.indexOf('>'),colon=frame.indexOf(':');if(gt<=0||colon<=gt||gt>15)return;
+ String call=frame.substring(0,gt);if(!aprsValidCall(call))return;
+ AprsStation p;if(!aprsDecode(frame.substring(colon+1),p))return;
+ aprsPositions.fetch_add(1);
  call.toCharArray(p.call,sizeof(p.call));p.seen=millis();
  int w=aprsWatchIndex(p.call);
  portENTER_CRITICAL(&aprsMux);
  int slot=w;
  if(w<0){
-  if(p.km>aprsRadius||(!aprsAll&&!aprsMobile(p.symbol))){for(int i=3;i<24;i++)if(!strcmp(aprsStations[i].call,p.call))aprsStations[i]=AprsStation();portEXIT_CRITICAL(&aprsMux);return;}
+  if(p.km>aprsRadius||(!aprsAll&&!aprsMobile(p.symbol))){aprsRejected.fetch_add(1);for(int i=3;i<24;i++)if(!strcmp(aprsStations[i].call,p.call))aprsStations[i]=AprsStation();portEXIT_CRITICAL(&aprsMux);return;}
   slot=3;
   for(int i=3;i<24;i++){if(!strcmp(aprsStations[i].call,p.call)){slot=i;break;}if(!aprsStations[i].seen||millis()-aprsStations[i].seen>millis()-aprsStations[slot].seen)slot=i;}
  }
- aprsStations[slot]=p;portEXIT_CRITICAL(&aprsMux);
+ aprsStations[slot]=p;portEXIT_CRITICAL(&aprsMux);aprsAccepted.fetch_add(1);aprsRevision.fetch_add(1);
 }
 static void aprsSnapshot(AprsStation* out){portENTER_CRITICAL(&aprsMux);memcpy(out,aprsStations,sizeof(aprsStations));portEXIT_CRITICAL(&aprsMux);}
 static void aprsWorker(void*){
@@ -75,7 +80,7 @@ static void aprsWorker(void*){
   if(!client.connected()){
    aprsOnline=false;if(last&&millis()-last<15000){vTaskDelay(pdMS_TO_TICKS(500));continue;}last=millis();
    if(client.connect("euro.aprs2.net",14580,4000)){
-    String login="user "+aprsCall+" pass -1 vers M5PaperMultiPanel 0.1.3 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
+    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.1.5 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
     String buddies;for(int i=0;i<3;i++)if(aprsWatch[i].length())buddies+="/"+aprsWatch[i];
     if(buddies.length())login+=" b"+buddies;
     client.print(login+"\r\n");buffer="";overflow=false;

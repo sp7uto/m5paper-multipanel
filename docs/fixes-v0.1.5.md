@@ -1,0 +1,7 @@
+# v0.1.5 — SETUP PIN, orientation-aware joystick and APRS diagnostics
+
+- SETUP WPA2 passphrase: generated once as eight decimal digits, stored as multipanel/setup_pin in NVS, displayed on device. No fixed universal password. Per-session web form nonce remains random. Physical activation and five-minute timeout retained.
+- Reverse A/C navigation for rotation 3 (180 degrees); rotation 1 retains previous mapping. B actions unchanged.
+- APRS stream: RX packet, POS decoded position, OK accepted position, FIL filtered position counters; fresh accepted updates redraw at most every 15 seconds, periodic redraw every 60 seconds. Existing radius/mobile policy unchanged. Basic nested third-party frames unwrapped (up to two). No simulated data, no transmission. APRS-IS login does not imply that any station sent a position; no history service implemented.
+- Owner reported v0.1.4 programming/readback success, Wi-Fi and PL/EN and touch working, joystick direction reversed in actual use and no real APRS stations visible. Trackers, station detail and APRS joystick remain unverified. This candidate needs new hardware acceptance.
+- PL: stale 8 cyfr WPA2 dla SETUP, zapis NVS, zmiana kierunku manipulatora przy obrocie 180 stopni, liczniki APRS, szybsze odswiezanie. Testy sprzetowe oczekuja; brak danych APRS nie oznacza jeszcze awarii dekodera.
