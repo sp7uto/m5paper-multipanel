@@ -26,14 +26,14 @@ jobs:
         run: |
           set -eu
           mkdir dist
-          cp .pio/build/m5paper/firmware.bin dist/multipanel-v0.2.0-app.bin
+          cp .pio/build/m5paper/firmware.bin dist/multipanel-v0.2.1-app.bin
           cp .pio/build/m5paper/partitions.bin dist/partitions.bin
           cd dist
           sha256sum *.bin > SHA256SUMS.txt
           test "$(sha256sum partitions.bin | cut -d ' ' -f 1)" = bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce
-          python -c 'import pathlib,struct; b=pathlib.Path("multipanel-v0.2.0-app.bin").read_bytes(); assert b[0]==233 and struct.unpack_from("<H",b,12)[0]==0 and len(b)<=6553600'
+          python -c 'import pathlib,struct; b=pathlib.Path("multipanel-v0.2.1-app.bin").read_bytes(); assert b[0]==233 and struct.unpack_from("<H",b,12)[0]==0 and len(b)<=6553600'
       - uses: actions/upload-artifact@v6
         with:
-          name: m5paper-v0.2.0-app
+          name: m5paper-v0.2.1-app
           path: dist/
           if-no-files-found: error

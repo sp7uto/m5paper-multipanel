@@ -78,10 +78,10 @@ static void aprsDiagnostics(){
 static void storageDiagnostics(){
  if(!setupAuthorized())return;
  String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel STORAGE</title><h1>STORAGE</h1><p><a href='/'>SETUP</a> | <a href='/files'>SD card / Karta SD</a></p><pre>";
- h+="SD_MOUNTED="+String(storageMounted?1:0)+"\nSD_TYPE="+storageType+"\nSD_CARD_MIB="+storageMiB(storageCardBytes)+"\nSD_TOTAL_MIB="+storageMiB(storageTotalBytes)+"\nSD_USED_MIB="+storageMiB(storageUsedBytes)+"\nSD_FREE_MIB="+storageMiB(storageFree())+"\nSD_TEST_OK="+String(storageVerified?1:0)+"\nSD_STATUS="+storageStatus+"\nSD_TEST_FILE=/multipanel/storage-test.txt</pre><p>Boot snapshot / Stan przy uruchomieniu. No automatic formatting.</p></html>";
+ h+="SD_MOUNTED="+String(storageMounted?1:0)+"\nSD_TYPE="+storageType+"\nSD_CARD_MIB="+storageMiB(storageCardBytes)+"\nSD_TOTAL_MIB="+storageMiB(storageTotalBytes)+"\nSD_USED_MIB="+storageMiB(storageUsedBytes)+"\nSD_FREE_MIB="+storageMiB(storageFree())+"\nSD_TEST_OK="+String(storageVerified?1:0)+"\nSD_STATUS="+storageStatus+"\nSD_TEST_FILE=/multipanel/storage-test.txt</pre><p>Capacity refreshed after file operations / Pojemność aktualizowana po operacjach. No automatic formatting.</p></html>";
  server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
 }
-// SD-only read-only browser. All calls run on the main task; no SD access
+// SD-only file manager. All calls run on the main task; no SD access
 // from APRS tasks. Reject ambiguous FAT path segments and escape HTML/URLs.
 static bool sdPathValid(const String& p){
  if(!p.length()||p.length()>240||p[0]!='/')return false;
@@ -106,6 +106,161 @@ static String sdUrl(const String& p){
  }
  return out;
 }
+// Single-request SD uploads on the same task as display and SD browsing.
+// Never publish a partial upload or overwrite an existing destination.
+static constexpr uint32_t sdTransferMax=16UL*1024*1024;
+static constexpr uint32_t sdReserve=64UL*1024;
+static File sdUploadFile;
+static String sdUploadTemp,sdUploadTarget,sdUploadDir,sdUploadName,sdUploadNonce;
+static uint32_t sdUploadExpected=0,sdUploadWritten=0;
+static bool sdUploadSeen=false,sdUploadComplete=false;
+static int sdUploadCode=400;
+static String sdUploadMessage;
+static bool sdAuthorizedNoReply(){
+ if(setupAP&&setupActive)return true;
+ return WiFi.status()==WL_CONNECTED&&apPassword.length()==8&&server.authenticate("admin",apPassword.c_str());
+}
+static String sdJoin(const String& dir,const String& name){return dir=="/"?String("/")+name:dir+"/"+name;}
+static bool sdNewNameValid(const String& dir,const String& name){
+ if(!name.length()||name.length()>120||name.indexOf('/')>=0||name[0]==' '||name=="."||name=="..")return false;
+ String lower=name;lower.toLowerCase();
+ if(lower.startsWith(".mp-upload-"))return false;
+ int dot=lower.indexOf('.');String base=dot<0?lower:lower.substring(0,dot);
+ base.trim();
+ if(base=="con"||base=="prn"||base=="aux"||base=="nul"||base=="clock$")return false;
+ if(base.length()==4&&(base.startsWith("com")||base.startsWith("lpt"))&&base[3]>='0'&&base[3]<='9')return false;
+ return sdPathValid(dir)&&sdPathValid(sdJoin(dir,name));
+}
+static bool sdDirectoryExists(const String& path){
+ File dir=SD.open(path,FILE_READ);bool ok=dir&&dir.isDirectory();dir.close();return ok;
+}
+static bool sdSizeArg(const String& arg,uint32_t& size){
+ if(!arg.length()||arg.length()>8)return false;
+ uint32_t n=0;for(unsigned i=0;i<arg.length();i++){if(arg[i]<'0'||arg[i]>'9')return false;n=n*10+arg[i]-'0';if(n>sdTransferMax)return false;}
+ size=n;return true;
+}
+static void sdRefreshUsage(){if(storageMounted)storageUsedBytes=SD.usedBytes();}
+static void sdUploadDiscard(){
+ if(sdUploadFile)sdUploadFile.close();
+ if(sdUploadTemp.length()){
+  if(SD.exists(sdUploadTemp)&&!SD.remove(sdUploadTemp))Serial.println("SD_TEMP_CLEANUP_FAILED");
+  sdUploadTemp="";
+ }
+}
+static void sdUploadReset(){
+ sdUploadDiscard();sdUploadSeen=false;sdUploadComplete=false;sdUploadExpected=0;sdUploadWritten=0;
+ sdUploadTarget="";sdUploadDir="";sdUploadName="";sdUploadNonce="";sdUploadCode=400;sdUploadMessage="";
+}
+static void sdUploadFail(int code,const char* message){
+ sdUploadComplete=false;sdUploadCode=code;sdUploadMessage=message;sdUploadDiscard();
+}
+static void storageUploadData(){
+ HTTPUpload& u=server.upload();
+ if(u.status==UPLOAD_FILE_START){
+  if(sdUploadSeen){sdUploadFail(400,"Only one file per request");return;}
+  sdUploadSeen=true;
+  if(!sdAuthorizedNoReply()){sdUploadFail(401,"Authentication required");return;}
+  if(rebootAt||!setupNonce.length()||server.arg("nonce")!=setupNonce){sdUploadFail(403,"Forbidden");return;}
+  if(!storageMounted){sdUploadFail(503,"SD not mounted");return;}
+  sdUploadDir=server.arg("p");sdUploadName=server.arg("n");sdUploadNonce=server.arg("nonce");
+  if(u.name!="file"||u.filename!="payload.bin"||!sdNewNameValid(sdUploadDir,sdUploadName)){sdUploadFail(400,"Invalid file or path");return;}
+  if(!sdSizeArg(server.arg("size"),sdUploadExpected)){sdUploadFail(413,"Invalid size or exceeds 16 MiB");return;}
+  if(!sdDirectoryExists(sdUploadDir)){sdUploadFail(404,"Directory not found");return;}
+  sdUploadTarget=sdJoin(sdUploadDir,sdUploadName);
+  if(SD.exists(sdUploadTarget)){sdUploadFail(409,"Destination already exists");return;}
+  sdRefreshUsage();
+  if(storageFree()<uint64_t(sdUploadExpected)+sdReserve){sdUploadFail(507,"Not enough free space");return;}
+  for(unsigned i=0;i<4;i++){
+   String candidate=sdJoin(sdUploadDir,".mp-upload-"+String(esp_random(),HEX)+".part");
+   if(sdPathValid(candidate)&&!SD.exists(candidate)){sdUploadTemp=candidate;break;}
+  }
+  if(!sdUploadTemp.length()){sdUploadFail(500,"Temporary name unavailable");return;}
+  sdUploadFile=SD.open(sdUploadTemp,FILE_WRITE);
+  if(!sdUploadFile){sdUploadFail(500,"Temporary file open failed");return;}
+  sdUploadCode=0;return;
+ }
+ if(u.status==UPLOAD_FILE_ABORTED){sdUploadFail(400,"Upload aborted");return;}
+ if(sdUploadCode||!sdUploadSeen)return;
+ if(u.status==UPLOAD_FILE_WRITE){
+  if(!sdUploadFile||u.currentSize>sdUploadExpected-sdUploadWritten){sdUploadFail(413,"Uploaded size exceeds declared size");return;}
+  if(sdUploadFile.write(u.buf,u.currentSize)!=u.currentSize){sdUploadFail(507,"SD write failed");return;}
+  sdUploadWritten+=u.currentSize;delay(1);return;
+ }
+ if(u.status==UPLOAD_FILE_END){
+  if(!sdUploadFile||u.totalSize!=sdUploadExpected||sdUploadWritten!=sdUploadExpected){sdUploadFail(400,"Incomplete upload");return;}
+  sdUploadFile.flush();sdUploadFile.close();
+  File verify=SD.open(sdUploadTemp,FILE_READ);
+  bool ok=verify&&!verify.isDirectory()&&verify.size()==sdUploadExpected;verify.close();
+  if(!ok){sdUploadFail(500,"Readback size verification failed");return;}
+  sdUploadComplete=true;
+ }
+}
+static void storageUploadFinish(){
+ if(!setupAuthorized()){sdUploadReset();return;}
+ if(rebootAt||!setupNonce.length()||server.arg("nonce")!=setupNonce){sdUploadReset();server.send(403,"text/plain","Forbidden");return;}
+ if(!sdUploadSeen||sdUploadCode||!sdUploadComplete){
+  int code=sdUploadCode?sdUploadCode:400;String message=sdUploadMessage.length()?sdUploadMessage:"Incomplete upload";
+  sdUploadReset();server.send(code,"text/plain",message);return;
+ }
+ uint32_t expected=0;
+ if(server.arg("p")!=sdUploadDir||server.arg("n")!=sdUploadName||server.arg("nonce")!=sdUploadNonce||!sdSizeArg(server.arg("size"),expected)||expected!=sdUploadExpected){
+  sdUploadReset();server.send(400,"text/plain","Upload arguments changed");return;
+ }
+ if(SD.exists(sdUploadTarget)){sdUploadReset();server.send(409,"text/plain","Destination already exists");return;}
+ if(!SD.rename(sdUploadTemp,sdUploadTarget)){sdUploadReset();server.send(500,"text/plain","Rename failed");return;}
+ sdUploadTemp=""; // published; cleanup must never remove destination
+ File verify=SD.open(sdUploadTarget,FILE_READ);
+ bool ok=verify&&!verify.isDirectory()&&verify.size()==expected;verify.close();
+ sdUploadReset();sdRefreshUsage();
+ server.sendHeader("Cache-Control","no-store");
+ server.send(ok?201:500,"text/plain",ok?"UPLOAD_OK=1\nBYTES="+String(expected):String("Published file verification failed; inspect SD before retry"));
+}
+static void storageMkdir(){
+ if(!setupAuthorized())return;
+ if(rebootAt||!setupNonce.length()||server.arg("nonce")!=setupNonce){server.send(403,"text/plain","Forbidden");return;}
+ if(!storageMounted){server.send(503,"text/plain","SD not mounted");return;}
+ String dir=server.arg("p"),name=server.arg("n");
+ if(!sdNewNameValid(dir,name)){server.send(400,"text/plain","Invalid directory name");return;}
+ if(!sdDirectoryExists(dir)){server.send(404,"text/plain","Parent directory not found");return;}
+ String target=sdJoin(dir,name);
+ if(SD.exists(target)){server.send(409,"text/plain","Destination already exists");return;}
+ if(!SD.mkdir(target)||!sdDirectoryExists(target)){server.send(500,"text/plain","Directory creation failed");return;}
+ sdRefreshUsage();server.sendHeader("Location","/files?p="+sdUrl(dir));server.send(303,"text/plain","");
+}
+static void sdHandleClient(){
+ server.handleClient();
+ // Arduino WebServer parses one complete request synchronously. If parsing
+ // fails before the final handler, discard only this request's temp file.
+ if(sdUploadSeen)sdUploadReset();
+}
+static String sdUploadControls(const String& path){
+ String h="<fieldset><legend>"+String(webTr("Upload local file","Wyślij plik lokalny"))+"</legend>";
+ h+="<form id='sd-upload'><input type=hidden id='sd-path' value='"+esc(path)+"'><input type=hidden id='sd-nonce' value='"+esc(setupNonce)+"'><input type=file id='sd-file' required><button id='sd-send'>"+webTr("Upload","Wyślij")+"</button></form><progress id='sd-progress' max=100 value=0></progress><pre id='sd-result' style='white-space:pre-wrap'></pre>";
+ h+="<p>"+String(webTr("One file up to 16 MiB. No overwrite. Select a synced cloud or network file in the system picker if available.","Jeden plik do 16 MiB. Bez nadpisywania. Możesz wybrać plik z synchronizowanego dysku chmurowego lub sieciowego, jeśli system go udostępnia."))+"</p></fieldset>";
+ h+="<form method=post action='/sd-mkdir'><fieldset><legend>"+String(webTr("New directory","Nowy katalog"))+"</legend><input type=hidden name=p value='"+esc(path)+"'><input type=hidden name=nonce value='"+esc(setupNonce)+"'><input name=n maxlength=120 required><button>"+webTr("Create","Utwórz")+"</button></fieldset></form>";
+ h+=R"SDJS(<script>
+(function(){
+ const form=document.getElementById('sd-upload'),pick=document.getElementById('sd-file'),button=document.getElementById('sd-send'),progress=document.getElementById('sd-progress'),result=document.getElementById('sd-result');
+ form.addEventListener('submit',function(e){
+  e.preventDefault();const file=pick.files[0];if(!file)return;
+  if(file.size>16*1024*1024){result.textContent='Limit: 16 MiB';return;}
+  const q=new URLSearchParams({p:document.getElementById('sd-path').value,n:file.name,nonce:document.getElementById('sd-nonce').value,size:String(file.size)});
+  const data=new FormData();data.append('file',file,'payload.bin');
+  const x=new XMLHttpRequest();button.disabled=true;pick.disabled=true;progress.value=0;result.textContent='Uploading / Przesyłanie...';
+  x.open('POST','/sd-upload?'+q.toString());x.timeout=300000;
+  x.upload.onprogress=function(e){if(e.lengthComputable){progress.value=Math.min(99,Math.floor(e.loaded/e.total*100));}};
+  function finish(message){button.disabled=false;pick.disabled=false;result.textContent=message;}
+  x.onload=function(){if(x.status===201){progress.value=100;finish(x.responseText);setTimeout(function(){location.reload();},1200);}else finish('HTTP '+x.status+': '+x.responseText);};
+  x.onerror=function(){finish('Connection error / Błąd połączenia. Inspect directory before retry.');};
+  x.ontimeout=function(){finish('Timeout. Inspect directory before retry.');};
+  x.onabort=function(){finish('Aborted / Przerwano');};
+  x.send(data);
+ });
+})();
+</script>)SDJS";
+ return h;
+}
+
 static void storageBrowse(){
  if(!setupAuthorized())return;
  if(!storageMounted){server.send(503,"text/plain","SD not mounted");return;}
@@ -136,7 +291,7 @@ static void storageBrowse(){
  dir.close();h+="</table><p>";
  if(pg)h+="<a href='/files?p="+sdUrl(path)+"&amp;page="+String(pg-1)+"'>"+webTr("Previous","Poprzednia")+"</a> ";
  if(more&&pg<100)h+="<a href='/files?p="+sdUrl(path)+"&amp;page="+String(pg+1)+"'>"+webTr("Next","Następna")+"</a>";
- h+="</p><p>"+String(webTr("Read-only preview. Download limit: 16 MiB.","Etap odczytu. Limit pobierania: 16 MiB."))+"</p></html>";
+ h+="</p><p>"+String(webTr("Transfer limit: 16 MiB per file.","Limit transferu: 16 MiB na plik."))+"</p>"+sdUploadControls(path)+"</html>";
  server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
 }
 static void storageDownload(){
@@ -349,7 +504,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.2.0 - UI preview");
+    infoRow(195,tr("Firmware"),"0.2.1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -418,7 +573,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.2.0 | 180 deg":"v0.2.0 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.2.1 | 180 deg":"v0.2.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -514,6 +669,8 @@ void setup(){
   server.on("/storage",HTTP_GET,storageDiagnostics);
   server.on("/files",HTTP_GET,storageBrowse);
   server.on("/sd-download",HTTP_GET,storageDownload);
+  server.on("/sd-upload",HTTP_POST,storageUploadFinish,storageUploadData);
+  server.on("/sd-mkdir",HTTP_POST,storageMkdir);
   server.on("/language",HTTP_POST,saveLocale);
   aprsConfigLock=xSemaphoreCreateMutex();
   if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}
@@ -523,11 +680,11 @@ void setup(){
 void loop(){
   M5.update();
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
-  if(setupAP&&setupActive){server.handleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
+  if(setupAP&&setupActive){sdHandleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
   else {
     bool now=WiFi.status()==WL_CONNECTED;
     if(now!=connected){connected=now;draw();}
-    if(connected){if(!serverStarted){server.begin();serverStarted=true;}server.handleClient();}
+    if(connected){if(!serverStarted){server.begin();serverStarted=true;}sdHandleClient();}
     else if(setupActive&&!setupAP){setupActive=false;page=1;focus=-1;draw();}
   }
   if(localeRedraw){localeRedraw=false;focus=-1;draw();}
