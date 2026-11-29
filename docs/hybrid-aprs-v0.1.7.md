@@ -4,3 +4,6 @@
 - Retain up to 64 positions in RAM, re-evaluate filters and distance when drawing. Watched calls independent of local radius and mobility. No cache erasure on filter change. No persistent flash cache.
 - Source availability, exact callsign filter behavior, device TLS bundle/time and heap capacity still require tests. No insecure TLS fallback. APRS-IS continues if API fails. Existing UI/LAN setup and NVS preserved.
 - PL: dane historyczne [H], zachowanie pamieci stacji przy zmianie filtrow, zrodlo OpenAPRS bez abonamentu; konieczne testy na urzadzeniu. Wiek API oznacza ostatnia slyszalnosc, nie gwarantowany wiek pozycji.
+
+## TLS build correction
+Initial run failed because Arduino-ESP32 2.x uses `arduino_esp_crt_bundle_attach`, not `esp_crt_bundle_attach`. Explicitly generate and embed the sorted public CA bundle from pinned certifi using a PlatformIO pre-script; initialize it with `arduino_esp_crt_bundle_set`. For local builds install `certifi==2025.11.12 cryptography==44.0.3` in the Python environment running PlatformIO. CI does this automatically. HTTPS verification stays enabled. Successful build alone does not establish a successful handshake or API response.

@@ -5,6 +5,8 @@
 #include <time.h>
 #include "aprs.h"
 
+extern const uint8_t rootca_crt_bundle_start[] asm("_binary_data_cert_x509_crt_bundle_bin_start");
+
 // Public map query only; never transmit. No credentials or insecure TLS fallback.
 struct HistoryBuffer {String data;bool overflow=false;};
 static esp_err_t historyEvent(esp_http_client_event_t* e){
@@ -59,7 +61,7 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  query+="}";
  StaticJsonDocument<2048> request;request["query"]=query;String body;serializeJson(request,body);
  HistoryBuffer response;response.data.reserve(8192);
- esp_http_client_config_t cfg={};cfg.url="https://openaprs.ai/api/graphql";cfg.timeout_ms=8000;cfg.crt_bundle_attach=esp_crt_bundle_attach;cfg.disable_auto_redirect=true;cfg.event_handler=historyEvent;cfg.user_data=&response;
+ esp_http_client_config_t cfg={};cfg.url="https://openaprs.ai/api/graphql";cfg.timeout_ms=8000;cfg.crt_bundle_attach=arduino_esp_crt_bundle_attach;cfg.disable_auto_redirect=true;cfg.event_handler=historyEvent;cfg.user_data=&response;
  esp_http_client_handle_t client=esp_http_client_init(&cfg);if(!client)return -1;
  esp_http_client_set_method(client,HTTP_METHOD_POST);esp_http_client_set_header(client,"Content-Type","application/json");esp_http_client_set_header(client,"Accept","application/json");esp_http_client_set_post_field(client,body.c_str(),body.length());
  esp_err_t err=esp_http_client_perform(client);int status=esp_http_client_get_status_code(client);esp_http_client_cleanup(client);
@@ -74,6 +76,7 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  aprsHistoryCount=count;xSemaphoreGive(aprsConfigLock);return doc["errors"].is<JsonArrayConst>()?206:200;
 }
 static void aprsHistoryWorker(void*){
+ arduino_esp_crt_bundle_set(rootca_crt_bundle_start);
  uint32_t last=0,done=0;bool online=false,clockStarted=false;
  for(;;){
   bool connected=WiFi.status()==WL_CONNECTED&&!aprsPause.load();

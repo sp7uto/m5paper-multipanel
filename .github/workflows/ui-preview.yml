@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: python -m pip install platformio==6.1.18
+      - run: python -m pip install platformio==6.1.18 certifi==2025.11.12 cryptography==44.0.3
       - run: pio run -e m5paper
       - name: Package application and partition table
         run: |
