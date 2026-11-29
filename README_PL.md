@@ -11,3 +11,7 @@ Modułowy panel e-ink dla M5Paper v1.1. Niezależny projekt towarzyszący LilyGO
 SYSTEM, HOME, METEO, NETWORK (IPv4, IPv6, DNS, ICMP z trzema próbami), APRS, SENSOR, Home Assistant, RADIO, POWER.
 
 Dokumentacja PL/EN, Wiki, Pages, USB i docelowo OTA. Nie publikujemy kopii flash ani sekretów.
+
+
+## Test 2026-11-29
+Pierwsza wersja uruchomiona na fizycznym M5Paper v1.1 po wykonaniu dwóch zgodnych kopii fabrycznych i weryfikacji zapisu. Wersja graficzna v0.1.1 w przygotowaniu; testy dotyku i ekranu oczekują. Nie jest to wydanie stabilne.
