@@ -17,6 +17,7 @@
 #include <esp32/rom/miniz.h>
 #include "reader_epub.h"
 #include "reader_touch.h"
+#include "reader_label.h"
 
 Preferences prefs;
 WebServer server(80);
@@ -691,7 +692,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.2.1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.2.2");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1671,6 +1672,30 @@ static bool readerNavEnabled(int i){
  return true;
 }
 static const char* readerNavLabels[]={"BEGINNING","END","TABLE OF CONTENTS","PREV CHAPTER","NEXT CHAPTER","PERCENT","POSITION","RETURN TO PLACE","PROGRESS","FULL PROGRESS","CLOSE"};
+// TOC uses existing generated DejaVu Sans 20px Polish glyphs, independent
+// of book font preferences. Draw only inside the measured title rectangle.
+static void readerTocLabel(const char* label,int x,int y,int width,int height){
+ const ReaderFont& font=readerFonts[1*7+1];
+ const auto* bytes=reinterpret_cast<const uint8_t*>(label);
+ uint32_t len=strlen(label);
+ auto advance=[&](uint32_t cp){return int(font.glyph[readerGlyphIndex(cp)].width);};
+ auto fit=mp_reader_label::fit(bytes,len,width,advance);
+ auto glyph=[&](uint32_t cp){
+  const auto& g=font.glyph[readerGlyphIndex(cp)];const uint8_t* bits=font.bits+g.offset;int stride=(g.width+7)/8;
+  for(int row=0;row<font.height&&row<height;row++){
+   for(int col=0;col<g.width;){
+    if(!(bits[row*stride+col/8]&(0x80>>(col%8)))){col++;continue;}
+    int from=col++;while(col<g.width&&(bits[row*stride+col/8]&(0x80>>(col%8))))col++;
+    M5.Display.drawFastHLine(x+from,y+row,col-from,TFT_BLACK);
+   }
+  }
+  x+=g.width;
+ };
+ y+=max(0,(height-int(font.height))/2);
+ for(uint32_t at=0;at<fit.end;)glyph(mp_reader_label::decode(bytes,at,fit.end));
+ if(fit.ellipsis)glyph(0x2026);
+}
+
 static void readerNavScreen(){
  if(readerNavMode==1){
   textAt("GO TO",24,82,3);
@@ -1686,8 +1711,7 @@ static void readerNavScreen(){
   if(readerNavigation)for(int i=0;i<readerTocRows()&&readerTocStart+i<readerNavigation->toc;i++){
    auto& item=readerNavigation->entry[readerTocStart+i];Rect r=readerTocRow(i);M5.Display.drawRect(r.x,r.y,r.w,r.h,TFT_BLACK);
    int indent=min(4,int(item.depth))*18;
-   String title=filesShort(String(item.label),readerPortrait?34-indent/12:67-indent/12);
-   textAt(title,r.x+8+indent,r.y+10,2);
+   readerTocLabel(item.label,r.x+8+indent,r.y+2,r.w-64-indent,r.h-4);
    textAt(String(readerBookPct(item.offset))+"%",r.x+r.w-48,r.y+13,1);
   }
   if(readerTocStart)button(readerNavBottom(0),"PREV");
@@ -1946,7 +1970,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.2.1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.2.2 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2042,8 +2066,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");button(readerHomeButton(),"READER");}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.2.1 | 180 deg":"v0.5.2.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.2.1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.2.2 | 180 deg":"v0.5.2.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.2.2",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}

@@ -130,7 +130,7 @@ static void aprsWorker(void*){
    aprsOnline=false;if(last&&millis()-last<15000){vTaskDelay(pdMS_TO_TICKS(500));continue;}last=millis();
    if(client.connect("euro.aprs2.net",14580,4000)){
     xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
-    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.5.2.1 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
+    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.5.2.2 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
     String buddies;for(int i=0;i<3;i++)if(aprsWatch[i].length())buddies+="/"+aprsWatch[i];
     if(buddies.length())login+=" b"+buddies;
     xSemaphoreGive(aprsConfigLock);
