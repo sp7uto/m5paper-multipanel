@@ -64,12 +64,12 @@ static bool localeRedraw=false;
 static void saveLocale(){
  if(!setupAuthorized())return;
  if(rebootAt||server.arg("nonce")!=setupNonce){server.send(403,"text/plain","Forbidden");return;}
- String record=server.arg("lg");for(int i=0;i<8;i++)record+=server.arg("lm"+String(i));
+ String record=server.arg("lg");for(unsigned i=0;i<mp_locale::Modules;i++)record+=server.arg("lm"+String(i));
  if(server.arg("lg").length()!=1){server.send(400,"text/plain","Invalid language");return;}
- for(int i=0;i<8;i++)if(server.arg("lm"+String(i)).length()!=1){server.send(400,"text/plain","Invalid module language");return;}
+ for(unsigned i=0;i<mp_locale::Modules;i++)if(server.arg("lm"+String(i)).length()!=1){server.send(400,"text/plain","Invalid module language");return;}
  if(!localeValid(record)){server.send(400,"text/plain","Invalid language");return;}
  if(!prefs.begin("multipanel",false)){server.send(500,"text/plain","NVS unavailable");return;}
- bool ok=prefs.putString("lang_v1",record)==record.length()&&prefs.getString("lang_v1","")==record;prefs.end();
+ bool ok=prefs.putString("lang_v2",record)==record.length()&&prefs.getString("lang_v2","")==record;prefs.end();
  if(!ok){server.send(500,"text/plain","NVS verification failed");return;}
  record.toCharArray(localeConfig,sizeof(localeConfig));localeRedraw=true;
  server.sendHeader("Location","/");server.send(303,"text/plain","");
@@ -693,7 +693,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.3");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.3.1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -760,8 +760,9 @@ static void setupForm(){
  if(!setupAuthorized())return;
  String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel Setup</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>MultiPanel SETUP</h1><p><a href='/aprs'>APRS diagnostics / Diagnostyka APRS</a> | <a href='/storage'>STORAGE</a> | <a href='/files'>"+String(webTr("SD card","Karta SD"))+"</a></p>";
  h+="<form method=post action=/language><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+webTr("Language / Język","Język / Language")+"</legend><label>"+webTr("Global language","Język globalny")+langSelect("lg",localeConfig[0],false)+"</label>";
- const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER"};
- for(int i=0;i<8;i++)h+="<label>"+String(ids[i])+langSelect("lm"+String(i),localeConfig[i+1],true)+"</label>";
+ const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER","GALLERY","READER"};
+ const char* names[]={"System","Meteo","Sieć","APRS","Czujniki","HA","Radio","Zasilanie","Galeria","Czytnik"};
+ for(unsigned i=0;i<mp_locale::Modules;i++)h+="<label>"+String(webTr(ids[i],names[i]))+langSelect("lm"+String(i),localeConfig[i+1],true)+"</label>";
  h+="<button>"+String(webTr("Save languages","Zapisz języki"))+"</button></fieldset></form>";
  h+="<form method=post action=/save><input type=hidden name=nonce value='"+setupNonce+"'><h2>"+webTr("Shared Wi-Fi","Wspólne Wi-Fi")+"</h2><label>SSID<input name=ssid maxlength=32 required value='"+esc(ssid)+"'></label><label>"+webTr("WPA password (leave blank to keep existing for same SSID)","Hasło WPA (puste zachowuje hasło tej samej sieci)")+"<input type=password name=pw maxlength=63 autocomplete=new-password></label>";
  h+="<h2>"+String(webTr("APRS / METEO shared location","APRS / METEO – wspólna lokalizacja"))+"</h2><label>"+webTr("APRS login (blank disables)","Znak APRS (puste wyłącza)")+"<input name=ac maxlength=15 value='"+esc(aprsCall)+"'></label><label>"+webTr("Latitude","Szerokość geograficzna")+"<input name=lat required value='"+String(aprsLat,6)+"'></label><label>"+webTr("Longitude","Długość geograficzna")+"<input name=lon required value='"+String(aprsLon,6)+"'></label><label>"+webTr("Radar radius km","Promień radaru km")+"<input type=number min=1 max=100 name=ar required value='"+String(aprsRadius,0)+"'></label>";
@@ -1283,15 +1284,18 @@ static bool galleryTouch(int x,int y){
  }
  return false;
 }
+static void readerTocLabel(const char* label,int x,int y,int width,int height,bool small=false,uint16_t color=TFT_BLACK);
+static void viewText(const char* key,int x,int y,int width,int height,bool small=false){readerTocLabel(viewTr(key),x,y,width,height,small);}
+static void viewButton(Rect r,const char* label){M5.Display.fillRoundRect(r.x,r.y,r.w,r.h,7,TFT_BLACK);readerTocLabel(viewTr(label),r.x+5,r.y+2,r.w-10,r.h-4,r.w<115,TFT_WHITE);}
 static void galleryScreen(){
- textAt("GALLERY",24,82,3);
- textAt(filesShort(galleryPath,67),180,82,1);
+ viewText("GALLERY",24,78,150,28);
+ readerTocLabel(galleryPath.c_str(),180,78,W-204,23,true);
  if(galleryWidth&&galleryHeight)textAt(String(galleryWidth)+" x "+String(galleryHeight)+" | "+String(galleryBytes)+" B | "+String(galleryTurn*90)+" deg | "+String(galleryZooms[galleryZoom],1)+"x FIT",180,96,1);
  if(galleryFrameReady)galleryFrame.pushSprite(24,108);
- else textAt(tr(galleryStatus.c_str()),24,190,3);
- if(galleryFrameReady&&galleryStatus!="OK")textAt(tr(galleryStatus.c_str()),24,414,1);
- const char* labels[]={tr("BACK"),tr("PREV"),tr("NEXT"),"90 deg","-","+","FIT","FULL"};
- for(unsigned i=0;i<8;i++)if(i<3||galleryReady)button(galleryControl(i),labels[i]);
+ else viewText(galleryStatus.c_str(),24,184,W-48,32);
+ if(galleryFrameReady&&galleryStatus!="OK")viewText(galleryStatus.c_str(),24,412,W-48,24,true);
+ const char* labels[]={"BACK","PREV","NEXT","90 deg","-","+","FIT","FULL"};
+ for(unsigned i=0;i<8;i++)if(i<3||galleryReady)viewButton(galleryControl(i),labels[i]);
  if(galleryReady&&galleryZoom){const char* arrows[]={"<",">","^","v"};for(unsigned i=0;i<4;i++)button(galleryPanButton(i),arrows[i]);}
 }
 
@@ -1625,16 +1629,16 @@ static void readerToggleFull(){if(readerReady){readerFull=!readerFull;readerRefl
 static void readerBackToFiles(){filesPath=sdParent(readerPath);filesReset();readerRelease();page=filesPage;}
 static String readerIntervalLabel(){return String(readerPrefs.interval)+(readerPrefs.minutes?" min":" s");}
 static void readerSettingsScreen(){
- textAt(tr("READER SETTINGS"),24,82,3);
- const char* labels[]={tr("FONT"),tr("FONT SIZE"),tr("LINE SPACING"),tr("MARGINS"),tr("ALIGNMENT"),"AUTO PAGE",tr("INTERVAL"),tr("COUNTDOWN"),tr("RESET TIMER")};
- String values[]={String(readerFamilyNames[readerPrefs.family]),String(readerSizes[readerPrefs.size])+" px",String(readerLeads[readerPrefs.leading]/100.0f,1),String(readerMargins[readerPrefs.margin])+" px",readerPrefs.justify?tr("JUSTIFY"):tr("LEFT"),readerPrefs.automatic?"ON":"OFF",readerIntervalLabel(),readerPrefs.indicator?"ON":"OFF",readerPrefs.reset?"ON":"OFF"};
+ viewText("READER SETTINGS",24,76,W-48,32);
+ const char* labels[]={"FONT","FONT SIZE","LINE SPACING","MARGINS","ALIGNMENT","AUTO PAGE","INTERVAL","COUNTDOWN","RESET TIMER"};
+ String values[]={String(readerFamilyNames[readerPrefs.family]),String(readerSizes[readerPrefs.size])+" px",String(readerLeads[readerPrefs.leading]/100.0f,1),String(readerMargins[readerPrefs.margin])+" px",readerPrefs.justify?viewTr("JUSTIFY"):viewTr("LEFT"),viewTr(readerPrefs.automatic?"ON":"OFF"),readerIntervalLabel(),viewTr(readerPrefs.indicator?"ON":"OFF"),viewTr(readerPrefs.reset?"ON":"OFF")};
  for(int i=0;i<9;i++){
   int y=readerSettingsY(i);
-  textAt(labels[i],24,y+(readerPortrait?0:8),2);textAt(values[i],readerPortrait?24:320,y+(readerPortrait?30:8),2);
-  if(i==0||i==1||i==2||i==3||i==6){button(readerSettingButton(i,0),"-");button(readerSettingButton(i,1),"+");if(i==6)button(readerSettingButton(i,2),readerPrefs.minutes?"MIN":"SEC");}
-  else button(readerSettingButton(i,0),readerPortrait?"OK":tr("CHANGE"));
+  viewText(labels[i],24,y,readerPortrait?W-48:285,28,true);readerTocLabel(values[i].c_str(),readerPortrait?24:320,y+(readerPortrait?28:0),readerPortrait?W-260:220,28,true);
+  if(i==0||i==1||i==2||i==3||i==6){viewButton(readerSettingButton(i,0),"-");viewButton(readerSettingButton(i,1),"+");if(i==6)viewButton(readerSettingButton(i,2),readerPrefs.minutes?"MIN":"SEC");}
+  else viewButton(readerSettingButton(i,0),readerPortrait?"OK":"CHANGE");
  }
- button(readerSettingsDone(),tr("BACK"));textAt(readerPortrait?tr("AUTO PAUSED"):tr("Auto paused in settings"),W/5+24,H-88,2);
+ viewButton(readerSettingsDone(),"BACK");viewText("Auto paused in settings",W/5+24,H-96,W-W/5-40,30,true);
 }
 static bool readerSettingsTouch(int x,int y){
  if(readerSettingsDone().contains(x,y)){readerSettings=false;readerSavePrefs();readerReflow();return true;}
@@ -1663,14 +1667,14 @@ static uint32_t readerChapterEnd(int index){return readerNavigation&&index>=0&&u
 static String readerProgressText(){
  if(!readerReady||!readerLength||readerProgressMode==3)return "";
  unsigned pct=readerEnd>=readerLength?100:readerBookPct(readerStart);
- if(readerProgressMode==2)return "POS "+String(readerStart-readerFirst)+"/"+String(readerLength-readerFirst)+" | "+String(pct)+"%";
- String value="BOOK "+String(pct)+"%";
+ if(readerProgressMode==2)return String(viewTr("POS"))+" "+String(readerStart-readerFirst)+"/"+String(readerLength-readerFirst)+" | "+String(pct)+"%";
+ String value=String(viewTr("BOOK"))+" "+String(pct)+"%";
  int i=readerChapterAt(readerStart);
- if(readerProgressMode==0&&i>=0){uint32_t start=readerNavigation->chapter[i].offset,end=readerChapterEnd(i);unsigned part=end>start?unsigned(uint64_t(min(readerEnd,end)-start)*100/(end-start)):100;value+=" | CH "+String(i+1)+"/"+String(readerNavigation->chapters)+" "+String(part)+"%";}
+ if(readerProgressMode==0&&i>=0){uint32_t start=readerNavigation->chapter[i].offset,end=readerChapterEnd(i);unsigned part=end>start?unsigned(uint64_t(min(readerEnd,end)-start)*100/(end-start)):100;value+=" | "+String(viewTr("CH"))+" "+String(i+1)+"/"+String(readerNavigation->chapters)+" "+String(part)+"%";}
  return value;
 }
 static void readerProgressDraw(int y){
- String progress=readerProgressText();if(progress.length())textAt(progress,16,y,readerPortrait?1:2);
+ String progress=readerProgressText();if(progress.length())readerTocLabel(progress.c_str(),16,y-2,W-(readerPortrait?155:335),21,true);
 }
 static void readerCloseNav(){readerNavMode=0;readerResetTimer();}
 static void readerJump(uint32_t pos,bool remember=true){
@@ -1723,7 +1727,7 @@ static bool readerNavEnabled(int i){
 static const char* readerNavLabels[]={"BEGINNING","END","TABLE OF CONTENTS","PREV CHAPTER","NEXT CHAPTER","PERCENT","POSITION","RETURN TO PLACE","PROGRESS","FULL PROGRESS","CLOSE","ADD BOOKMARK","BOOKMARKS","SEARCH","PREV MATCH","NEXT MATCH"};
 // TOC uses existing generated DejaVu Sans 20px Polish glyphs, independent
 // of book font preferences. Draw only inside the measured title rectangle.
-static void readerTocLabel(const char* label,int x,int y,int width,int height,bool small=false,uint16_t color=TFT_BLACK){
+static void readerTocLabel(const char* label,int x,int y,int width,int height,bool small,uint16_t color){
  const ReaderFont& font=readerFonts[1*7+(small?0:1)];
  const auto* bytes=reinterpret_cast<const uint8_t*>(label);
  uint32_t len=strlen(label);
@@ -1764,8 +1768,7 @@ static const char* const readerKeys[]={
 static constexpr unsigned readerKeyCount=sizeof(readerKeys)/sizeof(readerKeys[0]);
 static const char* readerSearchActions[]={"SPACE","DEL","CLEAR","FIND","BACK"};
 static void readerToolButton(Rect r,const char* label){
- M5.Display.fillRoundRect(r.x,r.y,r.w,r.h,7,TFT_BLACK);
- readerTocLabel(label,r.x+5,r.y+2,r.w-10,r.h-4,false,TFT_WHITE);
+ viewButton(r,label);
 }
 static String readerSnippet(uint32_t offset,bool context){
  if(!readerReady||offset>=readerLength)return "";
@@ -1803,30 +1806,30 @@ static void readerRunSearch(){
 }
 static void readerToolScreen(){
  if(readerNavMode==6){
-  textAt("DELETE BOOKMARK?",24,82,3);
+  viewText("DELETE BOOKMARK?",24,76,W-48,32);
   if(readerDeleteIndex<readerMarks.count){
    uint32_t pos=readerMarks.offsets[readerDeleteIndex];String snippet=readerSnippet(pos,false),meta=readerToolMeta(pos);
    readerTocLabel(snippet.c_str(),24,136,W-48,40);readerTocLabel(meta.c_str(),24,182,W-48,32,true);
   }
-  textAt("Book text is not modified.",24,245,2);
+  viewText("Book text is not modified.",24,240,W-48,30,true);
   readerToolButton(readerToolBottom(0),"CANCEL");readerToolButton(readerToolBottom(4),"DELETE");return;
  }
  if(readerNavMode==7){
-  textAt("SEARCH TEXT",24,82,3);
-  readerTocLabel(readerToolStatus.c_str(),24,108,W-48,24,true);
+  viewText("SEARCH TEXT",24,76,W-48,32);
+  readerTocLabel(viewTr(readerToolStatus.c_str()),24,108,W-48,24,true);
   M5.Display.drawRect(20,134,W-40,30,TFT_BLACK);
   readerTocLabel(readerQuery.c_str(),26,136,W-52,26);
   for(unsigned i=0;i<readerKeyCount;i++)readerToolButton(readerSearchKey(i),readerKeys[i]);
   for(int i=0;i<5;i++)readerToolButton(readerToolBottom(i),readerSearchActions[i]);return;
  }
  bool marks=readerNavMode==5;
- textAt(marks?"BOOKMARKS":"SEARCH RESULTS",24,82,3);
+ viewText(marks?"BOOKMARKS":"SEARCH RESULTS",24,76,W-125,32);
  unsigned count=marks?readerMarks.count:readerHits.count;
  String total=String(count)+(!marks&&readerHits.more?"+":"");
  textAt(total,W-90,86,2);
- if(marks){String status=readerToolStatus;if(!readerMarksWritable&&!status.length())status="MARKS READ ONLY";readerTocLabel(status.c_str(),24,103,W-48,22,true);}
+ if(marks){String status=readerToolStatus;if(!readerMarksWritable&&!status.length())status="MARKS READ ONLY";readerTocLabel(viewTr(status.c_str()),24,103,W-48,22,true);}
  else readerTocLabel(readerQuery.c_str(),24,103,W-48,22,true);
- if(!count)textAt(marks?"No bookmarks":"No matches",24,155,2);
+ if(!count)viewText(marks?"No bookmarks":"No matches",24,150,W-48,30);
  for(int i=0;i<readerToolRows()&&readerListStart+i<count;i++){
   unsigned index=readerListStart+i;uint32_t pos=marks?readerMarks.offsets[index]:readerHits.hit[index].begin;
   Rect r=marks?readerMarkOpen(i):readerToolRow(i);
@@ -1884,7 +1887,7 @@ static bool readerPageMarked(){
 }
 static void readerMarkIcon(bool full){
  if(!readerPageMarked())return;
- int x=W-(full?8:20),y=full?0:77,w=full?7:12,h=full?8:18;
+ int x=W-(full?8:20),y=full?0:77,w=full?7:12,h=full?24:18;
  auto& d=M5.Display;d.fillRect(x,y,w,h,TFT_BLACK);
  d.fillTriangle(x,y+h-1,x+w-1,y+h-1,x+w/2,y+h-1-h/3,TFT_WHITE);
 }
@@ -1892,31 +1895,31 @@ static void readerMarkIcon(bool full){
 static void readerNavScreen(){
  if(readerNavMode>=5){readerToolScreen();return;}
  if(readerNavMode==1){
-  textAt("GO TO",24,82,3);
+  viewText("GO TO",24,76,W-48,32);
   for(int i=0;i<16;i++){
    Rect r=readerNavButton(i);if(!readerNavEnabled(i))continue;
-   String label=readerNavLabels[i];
-   if(i==8)label+=": "+String(readerProgressMode==0?"BOTH":readerProgressMode==1?"BOOK":readerProgressMode==2?"POS":"OFF");
-   if(i==9)label+=readerFullProgress?": ON":": OFF";
-   button(r,label.c_str());
+   String label=viewTr(readerNavLabels[i]);
+   if(i==8)label+=": "+String(viewTr(readerProgressMode==0?"BOTH":readerProgressMode==1?"BOOK":readerProgressMode==2?"POS":"OFF"));
+   if(i==9)label+=": "+String(viewTr(readerFullProgress?"ON":"OFF"));
+   viewButton(r,label.c_str());
   }
  }else if(readerNavMode==2){
-  textAt("TABLE OF CONTENTS",24,82,3);
+  viewText("TABLE OF CONTENTS",24,76,W-48,32);
   if(readerNavigation)for(int i=0;i<readerTocRows()&&readerTocStart+i<readerNavigation->toc;i++){
    auto& item=readerNavigation->entry[readerTocStart+i];Rect r=readerTocRow(i);M5.Display.drawRect(r.x,r.y,r.w,r.h,TFT_BLACK);
    int indent=min(4,int(item.depth))*18;
    readerTocLabel(item.label,r.x+8+indent,r.y+2,r.w-64-indent,r.h-4);
    textAt(String(readerBookPct(item.offset))+"%",r.x+r.w-48,r.y+13,1);
   }
-  if(readerTocStart)button(readerNavBottom(0),"PREV");
-  button(readerNavBottom(1),"BACK");
-  if(readerNavigation&&readerTocStart+readerTocRows()<readerNavigation->toc)button(readerNavBottom(2),"NEXT");
+  if(readerTocStart)viewButton(readerNavBottom(0),"PREV");
+  viewButton(readerNavBottom(1),"BACK");
+  if(readerNavigation&&readerTocStart+readerTocRows()<readerNavigation->toc)viewButton(readerNavBottom(2),"NEXT");
  }else{
-  textAt(readerNavMode==3?"GO TO PERCENT":"GO TO POSITION",24,82,3);
+  viewText(readerNavMode==3?"GO TO PERCENT":"GO TO POSITION",24,76,W-48,32);
   textAt(readerNavMode==3?"0 - 100":("0 - "+String(readerLength-readerFirst-1)).c_str(),24,120,2);
   textAt(readerDigits.length()?readerDigits:"0",24,152,3);
-  for(int i=0;i<12;i++){String v=i<10?String(i):i==10?"DEL":"GO";button(readerNumKey(i),v.c_str());}
-  button(readerNavBottom(1),"BACK");
+  for(int i=0;i<12;i++){String v=i<10?String(i):i==10?"DEL":"GO";viewButton(readerNumKey(i),v.c_str());}
+  viewButton(readerNavBottom(1),"BACK");
  }
 }
 static bool readerNavTouch(int x,int y){
@@ -1995,15 +1998,15 @@ static void readerCountdown(){
 static void readerScreen(){
  if(readerNavMode){readerNavScreen();return;}
  if(readerSettings){readerSettingsScreen();return;}
- textAt("READER",24,82,3);textAt(filesShort(readerPath,readerPortrait?54:86),180,88,1);
- if(readerFrameReady)readerFrame.pushSprite(0,96);else textAt(tr(readerStatus.c_str()),24,190,3);
+ viewText("READER",24,76,150,28);readerTocLabel(readerPath.c_str(),180,78,W-210,24,true);
+ if(readerFrameReady)readerFrame.pushSprite(0,96);else viewText(readerStatus.c_str(),24,184,W-48,32);
  readerMarkIcon(false);
  if(readerReady&&readerLength){
   readerProgressDraw(H-119);
-  if(!readerPortrait)textAt(readerPrefs.automatic?"AUTO "+readerIntervalLabel():"AUTO OFF",W-320,H-119,1);
+  if(!readerPortrait){String status=readerPrefs.automatic?"AUTO "+readerIntervalLabel():String(viewTr("AUTO OFF"));readerTocLabel(status.c_str(),W-320,H-121,170,21,true);}
  }
- const char* labels[]={"BACK","PREV","SET","FULL","NEXT","GO TO"};
- for(int i=0;i<6;i++)if(i==0||readerReady){Rect r=readerControl(i);if(readerPortrait){M5.Display.fillRoundRect(r.x,r.y,r.w,r.h,7,TFT_BLACK);textAt(labels[i],r.x+5,r.y+10,2,TFT_WHITE,TFT_BLACK);}else button(r,labels[i]);}
+ const char* labels[]={"BACK","PREV","SET","FULL","NEXT",readerPortrait&&uiLang==UiLang::PL?"IDŹ DO":"GO TO"};
+ for(int i=0;i<6;i++)if(i==0||readerReady){Rect r=readerControl(i);viewButton(r,labels[i]);}
  readerShownSeconds=-1;readerCountdown();
 }
 static void readerHeader(){
@@ -2012,7 +2015,7 @@ static void readerHeader(){
  textAt("MULTIPANEL",20,8,3,TFT_WHITE,TFT_BLACK);
  textAt(String(tr("BAT "))+battery(),W-150,12,2,TFT_WHITE,TFT_BLACK);
  String label=panelClockLabel();textAt(label,20,42,2,TFT_WHITE,TFT_BLACK);panelClockShown=label;
- textAt(connected?"Wi-Fi: ON":"Wi-Fi: OFF",W-170,42,2,TFT_WHITE,TFT_BLACK);
+ readerTocLabel(viewTr(connected?"Wi-Fi: ON":"Wi-Fi: OFF"),W-170,39,166,28,true,TFT_WHITE);
 }
 static void readerClockPoll(){
  if(!readerPortrait){panelClockPoll();return;}
@@ -2022,9 +2025,9 @@ static void readerClockPoll(){
 }
 static void readerFooter(){
  M5.Display.drawFastHLine(10,H-50,W-20,TFT_BLACK);
- button(readerExitButton(),tr("HOME"));
- button(readerOrientationButton(),readerPortrait?"LANDSCAPE":"PORTRAIT");
- if(!readerSettings&&!readerNavMode)button(readerReloadButton(),readerPortrait?"RELOAD":tr("REFRESH"));
+ viewButton(readerExitButton(),"HOME");
+ viewButton(readerOrientationButton(),readerPortrait?"LANDSCAPE":"PORTRAIT");
+ if(!readerSettings&&!readerNavMode)viewButton(readerReloadButton(),"REFRESH");
 }
 
 static void filesScreen(){
@@ -2170,7 +2173,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.3 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.3.1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2260,21 +2263,22 @@ void draw(){
   if(!setupActive&&page==filesPage){if(faMode<2)filesPrepare();else if(!storageMounted){filesReset();filesPrepare();}}
   if(!setupActive&&page==galleryPage){galleryPrepare();if(!galleryReady)galleryFull=false;galleryViewport();}else if(galleryReady||galleryFrameReady)galleryRelease();
   if(!setupActive&&page==readerPage){readerPrepare();if(!readerReady){readerFull=false;readerSettings=false;}readerViewport();}else if(readerData||readerReady)readerRelease();
+  uiLang=setupActive?globalLang():page==readerPage?moduleLang(mp_locale::Reader):page==galleryPage?moduleLang(mp_locale::Gallery):globalLang();
   d.startWrite();
   d.fillScreen(TFT_WHITE);
   if(!setupActive&&page==readerPage&&readerFull&&readerFrameReady){readerFrame.pushSprite(0,0);readerMarkIcon(true);if(readerFullProgress)readerProgressDraw(H-19);readerShownSeconds=-1;readerCountdown();focus=-1;collectFocus();d.endWrite();return;}
   if(!setupActive&&page==galleryPage&&galleryFull&&galleryFrameReady){galleryFrame.pushSprite(0,0);focus=-1;collectFocus();d.endWrite();return;}
-  uiLang=globalLang();if(!setupActive&&page==readerPage)readerHeader();else drawHeader();
+  if(!setupActive&&page==readerPage)readerHeader();else drawHeader();
   if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else if(page==galleryPage)galleryScreen();else if(page==readerPage)readerScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
-  uiLang=globalLang();
+  if(setupActive||(page!=readerPage&&page!=galleryPage))uiLang=globalLang();
   if(!setupActive&&page==readerPage)readerFooter();else{
   d.drawFastHLine(20,H-50,W-40,TFT_BLACK);
   if(setupActive)button(homeRect(),tr("CANCEL"));
   else if(page)button(homeRect(),tr("HOME"));
-  else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");button(readerHomeButton(),"READER");}
+  else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.3 | 180 deg":"v0.5.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.3",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.3.1 | 180 deg":"v0.5.3.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.3.1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2366,7 +2370,7 @@ void setup(){
   if(prefs.begin("multipanel",true)){
     ssid=prefs.getString("ssid",""); password=prefs.getString("password","");
     rotation=prefs.getUChar("rotation",3);
-    String lang=prefs.getString("lang_v1","eiiiiiiii");if(localeValid(lang))lang.toCharArray(localeConfig,sizeof(localeConfig));
+    String lang=prefs.getString("lang_v2","");if(!localeValid(lang))lang=prefs.getString("lang_v1","eiiiiiiii");mp_locale::expand(lang.c_str(),lang.length(),localeConfig);
     prefs.end();
   }
   if(prefs.begin("multipanel",true)){

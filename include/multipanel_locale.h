@@ -1,17 +1,16 @@
 #pragma once
 #include <Arduino.h>
-// Stable module order: SYSTEM METEO NETWORK APRS SENSOR HA RADIO POWER.
+#include "locale_config.h"
+// Stable module order: SYSTEM METEO NETWORK APRS SENSOR HA RADIO POWER GALLERY READER.
 // Future locales add a code, validation and a dictionary column; existing codes never change.
 enum class UiLang : uint8_t { EN, PL };
-static char localeConfig[10]="eiiiiiiii";
+static char localeConfig[mp_locale::Modules+2]="eiiiiiiiiii";
 static UiLang uiLang=UiLang::EN;
 static bool localeValid(const String& v){
- if(v.length()!=9||(v[0]!='e'&&v[0]!='p'))return false;
- for(int i=1;i<9;i++)if(v[i]!='i'&&v[i]!='e'&&v[i]!='p')return false;
- return true;
+ return mp_locale::valid(v.c_str(),v.length(),mp_locale::Modules);
 }
 static UiLang globalLang(){return localeConfig[0]=='p'?UiLang::PL:UiLang::EN;}
-static UiLang moduleLang(unsigned i){if(i>=8||localeConfig[i+1]=='i')return globalLang();return localeConfig[i+1]=='p'?UiLang::PL:UiLang::EN;}
+static UiLang moduleLang(unsigned i){return mp_locale::effective(localeConfig,i)=='p'?UiLang::PL:UiLang::EN;}
 static const char* tr(const char* key){
  if(uiLang==UiLang::EN)return key;
  static const struct {const char* en;const char* pl;} entries[]={
@@ -96,7 +95,7 @@ static const char* tr(const char* key){
   {"Use your existing Wi-Fi connection","Pozostan w swojej sieci Wi-Fi"},
   {"Login","Uzytkownik"},
   {"HOME closes this screen only","HOME zamyka tylko ten ekran"},
-  {"FILES","PLIKI"},
+  {"FILES","PLIKI"},{"GALLERY","GALERIA"},{"READER","CZYTNIK"},
   {"EPUB archive limit","Limit archiwum EPUB"},{"EPUB invalid archive","Niepoprawne archiwum EPUB"},
   {"EPUB encrypted or DRM","EPUB szyfrowany lub DRM"},{"EPUB invalid mimetype","Niepoprawny typ EPUB"},
   {"EPUB missing container","Brak kontenera EPUB"},{"EPUB invalid container","Niepoprawny kontener EPUB"},
@@ -154,6 +153,98 @@ static const char* tr(const char* key){
  };
  for(const auto& e:entries)if(!strcmp(key,e.en))return e.pl;
  return key;
+}
+// Reader/gallery use the verified Unicode bitmap renderer, not the legacy UI font.
+static const char* viewTr(const char* key){
+ if(uiLang==UiLang::EN)return key;
+ static const struct {const char* en;const char* pl;} entries[]={
+  {"GALLERY","GALERIA"},
+  {"READER","CZYTNIK"},
+  {"BACK","WRÓĆ"},
+  {"PREV","WSTECZ"},
+  {"NEXT","DALEJ"},
+  {"FULL","PEŁNY"},
+  {"FIT","DOPASUJ"},
+  {"90 deg","90°"},
+  {"READER SETTINGS","USTAWIENIA CZYTNIKA"},
+  {"FONT","FONT"},
+  {"FONT SIZE","ROZMIAR FONTU"},
+  {"LINE SPACING","INTERLINIA"},
+  {"MARGINS","MARGINESY"},
+  {"ALIGNMENT","WYRÓWNANIE"},
+  {"JUSTIFY","JUSTUJ"},
+  {"LEFT","DO LEWEJ"},
+  {"AUTO PAGE","AUTO STRONY"},
+  {"INTERVAL","INTERWAŁ"},
+  {"COUNTDOWN","ODLICZANIE"},
+  {"RESET TIMER","RESET CZASU"},
+  {"CHANGE","ZMIEŃ"},
+  {"ON","WŁ."},
+  {"OFF","WYŁ."},
+  {"SEC","SEK"},
+  {"MIN","MIN"},
+  {"AUTO PAUSED","AUTO WSTRZYMANE"},
+  {"Auto paused in settings","Auto wstrzymane"},
+  {"GO TO","PRZEJDŹ DO"},
+  {"BEGINNING","POCZĄTEK"},
+  {"END","KONIEC"},
+  {"TABLE OF CONTENTS","SPIS TREŚCI"},
+  {"PREV CHAPTER","POPRZEDNI ROZDZIAŁ"},
+  {"NEXT CHAPTER","NASTĘPNY ROZDZIAŁ"},
+  {"PERCENT","PROCENT"},
+  {"POSITION","POZYCJA"},
+  {"RETURN TO PLACE","WRÓĆ DO MIEJSCA"},
+  {"PROGRESS","POSTĘP"},
+  {"FULL PROGRESS","POSTĘP NA PEŁNYM"},
+  {"CLOSE","ZAMKNIJ"},
+  {"ADD BOOKMARK","DODAJ ZAKŁADKĘ"},
+  {"BOOKMARKS","ZAKŁADKI"},
+  {"SEARCH","SZUKAJ"},
+  {"PREV MATCH","POPRZEDNI WYNIK"},
+  {"NEXT MATCH","NASTĘPNY WYNIK"},
+  {"BOTH","OBA"},
+  {"BOOK","KSIĄŻKA"},
+  {"CH","ROZDZ."},
+  {"POS","POZ."},
+  {"GO TO PERCENT","SKOK PROCENTOWY"},
+  {"GO TO POSITION","SKOK DO POZYCJI"},
+  {"DEL","USUŃ"},
+  {"GO","IDŹ"},
+  {"DELETE BOOKMARK?","USUNĄĆ ZAKŁADKĘ?"},
+  {"Book text is not modified.","Tekst książki pozostaje bez zmian."},
+  {"CANCEL","ANULUJ"},
+  {"DELETE","USUŃ"},
+  {"SEARCH TEXT","SZUKAJ TEKSTU"},
+  {"SEARCH RESULTS","WYNIKI SZUKANIA"},
+  {"No bookmarks","Brak zakładek"},
+  {"No matches","Brak wyników"},
+  {"MARKS READ ONLY","ZAKŁADKI TYLKO DO ODCZYTU"},
+  {"MARK DATA INVALID","BŁĘDNE DANE ZAKŁADEK"},
+  {"SAVE ERROR","BŁĄD ZAPISU"},
+  {"SAVE ERROR - REOPEN","BŁĄD ZAPISU - OTWÓRZ PONOWNIE"},
+  {"BOOKMARK LIMIT","LIMIT ZAKŁADEK"},
+  {"ALREADY SAVED","JUŻ ZAPISANO"},
+  {"SAVED","ZAPISANO"},
+  {"DELETED","USUNIĘTO"},
+  {"ENTER 1-64 CHARACTERS","WPISZ 1-64 ZNAKI"},
+  {"SPACE","SPACJA"},
+  {"CLEAR","WYCZYŚĆ"},
+  {"FIND","SZUKAJ"},
+  {"NEW","NOWE"},
+  {"ORIGIN","POWRÓT"},
+  {"SET","UST."},
+  {"HOME","PULPIT"},
+  {"LANDSCAPE","POZIOMO"},
+  {"PORTRAIT","PIONOWO"},
+  {"RELOAD","ODŚWIEŻ"},
+  {"REFRESH","ODŚWIEŻ"},
+  {"AUTO OFF","AUTO WYŁ."},
+  {"Wi-Fi: ON","Wi-Fi: WŁ."},
+  {"Wi-Fi: OFF","Wi-Fi: WYŁ."},
+  {"OK","OK"}
+ };
+ for(const auto& e:entries)if(!strcmp(key,e.en))return e.pl;
+ return tr(key);
 }
 // Full UTF-8 for HTML; e-ink uses ASCII fallback until a Latin Extended font is verified.
 static const char* webTr(const char* en,const char* pl){return globalLang()==UiLang::PL?pl:en;}

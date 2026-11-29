@@ -1,0 +1,3 @@
+# v0.5.3 — hardware acceptance
+Owner confirms 32/33 tests: all bookmark, search and regression items except fullscreen bookmark symbol (unconfirmed, not a confirmed failure). Bookmarks persist after restart and are independent per book; Polish search keyboard, phrase search, result navigation, context, highlights, origin, both orientations, joystick and TXT work; TOC, links, touch, AUTO, position, gallery, clock and APRS work with no observed hangs.
+Owner reports global Polish but English reader/gallery controls, missing modules in SETUP and English dashboard names. v0.5.3.1 addresses language consistency and enlarges fullscreen bookmark icon. Full acceptance pending retest of these items. No exhaustive NVS capacity or long-duration stress test.
