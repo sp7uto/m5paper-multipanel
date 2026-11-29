@@ -14,4 +14,4 @@ Dokumentacja PL/EN, Wiki, Pages, USB i docelowo OTA. Nie publikujemy kopii flash
 
 
 ## Test 2026-11-29
-Pierwsza wersja uruchomiona na fizycznym M5Paper v1.1 po wykonaniu dwóch zgodnych kopii fabrycznych i weryfikacji zapisu. Wersja graficzna v0.1.1 w przygotowaniu; testy dotyku i ekranu oczekują. Nie jest to wydanie stabilne.
+Pierwsza wersja uruchomiona na fizycznym M5Paper v1.1 po wykonaniu dwóch zgodnych kopii fabrycznych i weryfikacji zapisu. Wersja graficzna v0.1.1: kompilacja i 7/7 testów pulpitu, dotyku i ekranu zakończone powodzeniem. [Raport](docs/test-v0.1.1.md). Nie jest to wydanie stabilne.
