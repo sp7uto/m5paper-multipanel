@@ -143,7 +143,8 @@ static bool sdSizeArg(const String& arg,uint32_t& size){
  uint32_t n=0;for(unsigned i=0;i<arg.length();i++){if(arg[i]<'0'||arg[i]>'9')return false;n=n*10+arg[i]-'0';if(n>sdTransferMax)return false;}
  size=n;return true;
 }
-static void sdRefreshUsage(){if(storageMounted)storageUsedBytes=SD.usedBytes();}
+static uint32_t sdAdminEpoch=0;
+static void sdRefreshUsage(){++sdAdminEpoch;if(storageMounted)storageUsedBytes=SD.usedBytes();}
 static void sdUploadDiscard(){
  if(sdUploadFile)sdUploadFile.close();
  if(sdUploadTemp.length()){
@@ -489,6 +490,7 @@ static void storageDelete(){
 // SD lifecycle is serialized on the main task; never stop shared SPI.
 static const char* sdLifecycle(bool mount){
  if(rebootAt||usbPutActive||sdUploadSeen)return "BUSY";
+ ++sdAdminEpoch;
  if(mount){
   if(!storageMounted){storageInit(false);cacheMediaChanged();}
   if(!storageMounted){localeRedraw=true;return "MOUNT_FAILED";}
@@ -684,7 +686,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.2");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.3");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -883,7 +885,7 @@ void infoRow(int y,const char* label,const String& value){
 }
 
 // Local FILES browser: bounded sorted windows, no SD access during EPD writes.
-// This release is deliberately read-only; mutations remain in USB and WWW.
+// Local mutations reuse the validated USB/WWW helpers.
 static constexpr unsigned filesPage=9, filesRows=6, filesScanMax=512;
 struct FilesEntry {String name;uint32_t bytes=0;bool folder=false;};
 static FilesEntry filesEntries[filesRows+1],filesAnchor,filesSelected;
@@ -894,6 +896,11 @@ static uint64_t filesTotalBytes=0;
 static bool filesStatsPartial=false;
 static bool filesDirty=true,filesMounted=false,filesMore=false,filesPrev=false,filesDetail=false,filesLimited=false;
 static int filesDirection=0;
+static unsigned faMode=0,faOp=0; // 0 browse, 1 select, 2 menu, 3 keyboard, 4 confirm, 5 result
+static bool faShift=false,faFolder=false;
+static uint32_t faEpoch=0,faSize=0;
+static String faSource,faInput,faDest,faResult;
+static void faCancel(){faMode=0;faOp=0;faSource="";faInput="";faDest="";faResult="";}
 static String filesExt(const String& name){
  int i=name.lastIndexOf('.');String ext=i<0?String(""):name.substring(i+1);ext.toUpperCase();return ext;
 }
@@ -916,7 +923,7 @@ static int filesCompare(const FilesEntry& a,const FilesEntry& b){
  int c=an.compareTo(bn);return c?c:a.name.compareTo(b.name);
 }
 static void filesReset(){
- filesDirection=0;filesDirty=true;filesDetail=false;filesPrev=false;filesMore=false;filesCount=0;
+ faCancel();filesDirection=0;filesDirty=true;filesDetail=false;filesPrev=false;filesMore=false;filesCount=0;
 }
 static void filesEnter(){filesPath="/multipanel";filesReset();}
 static void filesPrepare(){
@@ -989,7 +996,100 @@ static String filesTotalLabel(){
  else if(filesTotalBytes>=1024ULL)result+=" ("+String(double(filesTotalBytes)/1024.0,1)+" KiB)";
  return result;
 }
+// Only printable ASCII paths are mutable locally: confirmation must be
+// unambiguous with the current display font. Other names remain browsable.
+static bool faAscii(const String& p){for(unsigned i=0;i<p.length();i++)if(uint8_t(p[i])<32||uint8_t(p[i])>126)return false;return p.length()>0;}
+static bool faAllowed(const String& p){
+ if(!faAscii(p)||!p.startsWith("/multipanel/")||sdAdminProtected(p))return false;
+ String lower=p;lower.toLowerCase();
+ return lower!="/multipanel/books"&&lower!="/multipanel/images"&&lower!="/multipanel/documents";
+}
+static bool faCanCreate(){return storageMounted&&faAscii(filesPath)&&(filesPath=="/multipanel"||filesPath.startsWith("/multipanel/"))&&filesPath!="/multipanel/aprs"&&!filesPath.startsWith("/multipanel/aprs/");}
+static Rect faNew(){return {430,118,82,34};}
+static Rect faManage(){return {520,118,88,34};}
+static Rect faMenuButton(int i){return {24+i*226,405,210,40};}
+static Rect faKey(int i){return {24+(i%10)*91,218+(i/10)*46,82,38};}
+static Rect faBottom(int i){return {24+i*182,421,170,38};}
+static const char* faKeys(){return faShift?"1234567890QWERTYUIOPASDFGHJKL_ZXCVBNM-./":"1234567890qwertyuiopasdfghjkl_zxcvbnm-./";}
+static void faWrapped(const String& p,int y){
+ for(unsigned i=0;i<p.length();i+=72)textAt(p.substring(i,i+72),24,y+int(i/72)*19,2);
+}
+static void faBegin(unsigned op,const String& source,bool folder,uint32_t bytes){
+ faOp=op;faSource=source;faFolder=folder;faSize=bytes;faEpoch=sdAdminEpoch;faShift=false;faDest="";
+ if(op==1)faInput="";
+ else if(op==2)faInput=source.substring(source.lastIndexOf('/')+1);
+ else if(op==3)faInput=source;
+ else{faInput="";faMode=4;return;}
+ faMode=3;
+}
+static void faFinish(const char* error){
+ faResult=error?String(error):String("OK");faMode=5;filesDirty=true;filesDirection=0;
+ Serial.println("MP_FILES_ADMIN_RESULT="+faResult);
+}
+static void faConfirm(){
+ if(!storageMounted||!storageVerified||rebootAt||usbPutActive||sdUploadSeen){faFinish("NOT_READY_OR_BUSY");return;}
+ if(faEpoch!=sdAdminEpoch){faFinish("SD_CHANGED_RESELECT");return;}
+ if(faOp!=1){
+  if(!faAllowed(faSource)||!sdAdminCanonical(faSource)){faFinish("INVALID_PATH");return;}
+  File f=SD.open(faSource,FILE_READ);bool ok=f&&f.isDirectory()==faFolder&&(faFolder||f.size()==faSize);f.close();
+  if(!ok){faFinish("SOURCE_CHANGED");return;}
+ }
+ if(faOp!=4&&!faAllowed(faDest)){faFinish("PROTECTED_OR_INVALID");return;}
+ const char* error=faOp==1?sdAdminMkdir(faDest):faOp==4?sdAdminRemove(faSource):sdAdminMove(faSource,faDest);
+ faFinish(error);
+}
+static bool faScreen(){
+ if(faMode<2)return false;
+ textAt(tr("FILES ADMIN"),24,82,3);
+ if(faMode==2){
+  textAt(tr("SELECTED ITEM"),24,132,2);faWrapped(faSource,164);
+  textAt(faFolder?"DIR":String(faSize)+" B",24,254,2);
+  button(faMenuButton(0),tr("RENAME"));button(faMenuButton(1),tr("MOVE"));button(faMenuButton(2),tr("DELETE"));button(faMenuButton(3),tr("CANCEL"));return true;
+ }
+ if(faMode==3){
+  textAt(faOp==1?tr("NEW DIRECTORY"):faOp==2?tr("NEW NAME"):tr("DESTINATION PATH"),24,126,2);
+  faWrapped(faInput,142);
+  for(int i=0;i<40;i++){char label[2]={faKeys()[i],0};button(faKey(i),label);}
+  button(faBottom(0),tr("SHIFT"));button(faBottom(1),tr("SPACE"));button(faBottom(2),tr("BACKSPACE"));button(faBottom(3),tr("CLEAR"));button(faBottom(4),tr("NEXT"));return true;
+ }
+ if(faMode==4){
+  textAt(faOp==1?tr("CREATE DIRECTORY?"):faOp==4?tr("PERMANENT DELETE?"):tr("CONFIRM MOVE / RENAME"),24,124,3);
+  if(faOp!=1){textAt(tr("SOURCE"),24,170,2);faWrapped(faSource,194);}
+  if(faOp!=4){textAt(tr("DESTINATION"),24,284,2);faWrapped(faDest,308);}
+  if(faOp==4)textAt(tr("One file or empty directory only"),24,310,2);
+  button(faMenuButton(0),tr("CANCEL"));button(faMenuButton(3),tr("CONFIRM"));return true;
+ }
+ textAt(tr("OPERATION RESULT"),24,145,3);textAt(faResult,24,210,2);button(faMenuButton(0),tr("BACK"));return true;
+}
+static bool faTouch(int x,int y){
+ if(faMode<2)return false;
+ if(faMode==2){
+  for(int i=0;i<4;i++)if(faMenuButton(i).contains(x,y)){if(i==3)faCancel();else faBegin(i+2,faSource,faFolder,faSize);return true;}
+ }else if(faMode==3){
+  for(int i=0;i<40;i++)if(faKey(i).contains(x,y)){
+   char c=faKeys()[i];if((faOp==3||c!='/')&&faInput.length()<(faOp==3?240:120))faInput+=c;return true;
+  }
+  for(int i=0;i<5;i++)if(faBottom(i).contains(x,y)){
+   if(i==0)faShift=!faShift;
+   else if(i==1){if(faInput.length()<(faOp==3?240:120))faInput+=' ';}
+   else if(i==2){if(faInput.length())faInput.remove(faInput.length()-1);}
+   else if(i==3)faInput="";
+   else{
+    faDest=faOp==1?sdJoin(filesPath,faInput):faOp==2?sdJoin(sdParent(faSource),faInput):faInput;
+    if(!faInput.length()||(faOp!=3&&faInput.indexOf('/')>=0)||!faAllowed(faDest)||!sdAdminNewPath(faDest)){faFinish("INVALID_DESTINATION");return true;}
+    faMode=4;
+   }
+   return true;
+  }
+ }else if(faMode==4){
+  if(faMenuButton(0).contains(x,y)){faCancel();return true;}
+  if(faMenuButton(3).contains(x,y)){faConfirm();return true;}
+ }else if(faMenuButton(0).contains(x,y)){filesReset();return true;}
+ return false;
+}
+
 static void filesScreen(){
+ if(faScreen())return;
  auto& d=M5.Display;
  textAt(tr("FILES"),24,82,3);textAt(storageMounted?storageMiB(storageFree())+" MiB FREE":"SD OFFLINE",650,88,2);
  textAt(filesShort(filesPath,70),24,104,1);
@@ -1000,12 +1100,14 @@ static void filesScreen(){
   infoRow(260,tr("Type"),filesKind(filesSelected)+" / "+filesExt(filesSelected.name));
   infoRow(315,tr("Bytes"),String(filesSelected.bytes));
   textAt(tr("Opening in viewer: planned"),44,380,2);
+  if(faAllowed(sdJoin(filesPath,filesSelected.name)))button({240,420,210,36},tr("MANAGE"));
   button(filesDetailBack(),tr("BACK"));return;
  }
  if(filesPath!="/"&&storageMounted)button(filesUp(),tr("UP"));
  const char* sorts[]={tr("NAME"),tr("TYPE"),tr("SIZE")};
  String sort=String(tr("SORT"))+": "+sorts[filesSort];if(storageMounted)button(filesSortButton(),sort.c_str());
  if(filesPrev)button(filesBackPage(),tr("PREV"));if(filesMore)button(filesNextPage(),tr("NEXT"));
+ if(faCanCreate()){button(faNew(),tr("NEW"));button(faManage(),faMode==1?"*":tr("EDIT"));}
  if(filesStatus.length()){textAt(tr(filesStatus.c_str()),24,190,3);return;}
  if(!filesCount)textAt(tr("Empty directory"),24,190,3);
  for(unsigned i=0;i<filesCount;i++){
@@ -1023,8 +1125,11 @@ static void filesScreen(){
  if(filesLimited)textAt(tr("SCAN LIMITED: 512 entries / invalid names"),24,477,1);
 }
 static bool filesTouch(int x,int y){
- if(filesDetail){if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}return false;}
+ if(faMode>=2)return faTouch(x,y);
+ if(filesDetail){if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}if(Rect{240,420,210,36}.contains(x,y)&&faAllowed(sdJoin(filesPath,filesSelected.name))){faSource=sdJoin(filesPath,filesSelected.name);faFolder=false;faSize=filesSelected.bytes;filesDetail=false;faEpoch=sdAdminEpoch;faMode=2;return true;}return false;}
  if(!storageMounted)return false;
+ if(faCanCreate()&&faNew().contains(x,y)){faBegin(1,"",true,0);return true;}
+ if(faCanCreate()&&faManage().contains(x,y)){faMode=faMode==1?0:1;return true;}
  if(filesUp().contains(x,y)&&filesPath!="/"){filesPath=sdParent(filesPath);filesReset();return true;}
  if(filesSortButton().contains(x,y)){filesSort=(filesSort+1)%3;filesReset();return true;}
  if(filesBackPage().contains(x,y)&&filesPrev&&filesCount){filesAnchor=filesEntries[0];filesDirection=-1;filesDirty=true;return true;}
@@ -1035,6 +1140,7 @@ static bool filesTouch(int x,int y){
   // have renamed it since the last directory scan.
   File f=SD.open(path,FILE_READ);
   if(!f||f.isDirectory()!=filesEntries[i].folder){f.close();filesReset();return true;}
+  if(faMode==1){faFolder=f.isDirectory();faSize=f.size();f.close();faSource=path;if(!faAllowed(path)){faFinish("PROTECTED_OR_INVALID");return true;}faEpoch=sdAdminEpoch;faMode=2;return true;}
   if(f.isDirectory()){f.close();filesPath=path;filesReset();}
   else{filesSelected=filesEntries[i];filesSelected.bytes=f.size();f.close();filesDetail=true;}
   return true;
@@ -1124,7 +1230,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.3.2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.3.3 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1150,14 +1256,18 @@ void drawDetail(unsigned i){
   }
 }
 
-static Rect focusRects[24];static int focusCount=0;
+static Rect focusRects[56];static int focusCount=0;
 static void collectFocus(){
- focusCount=0;auto add=[](Rect r){if(focusCount<24)focusRects[focusCount++]=r;};
+ focusCount=0;auto add=[](Rect r){if(focusCount<56)focusRects[focusCount++]=r;};
  if(setupActive){add(homeRect());return;}
  if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());}
  else if(page==filesPage){
-  if(filesDetail)add(filesDetailBack());
-  else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
+  if(faMode==2){for(int i=0;i<4;i++)add(faMenuButton(i));}
+  else if(faMode==3){for(int i=0;i<40;i++)add(faKey(i));for(int i=0;i<5;i++)add(faBottom(i));}
+  else if(faMode==4){add(faMenuButton(0));add(faMenuButton(3));}
+  else if(faMode==5)add(faMenuButton(0));
+  else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});}
+  else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(faCanCreate()){add(faNew());add(faManage());}if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
  }
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
  else if(page==4){
@@ -1166,7 +1276,7 @@ static void collectFocus(){
    if(radarMode==1){for(int i=0;i<3;i++)if(fresh(displayed[i]))add({26,161+i*100,908,88});}
    if(radarMode==2){add(radarNext());for(int j=0;j<6&&listStart+j<shownCount;j++)add({24,161+j*52,910,48});}
  }
- if(page)add(homeRect());add(rotateRect());add(refreshRect());
+ if(page)add(homeRect());if(page==filesPage&&faMode>=2)return;add(rotateRect());add(refreshRect());
  if(focus>=focusCount)focus=-1;
 }
 static void drawSetup(){
@@ -1188,7 +1298,7 @@ static void drawSetup(){
 void draw(){
   auto& d=M5.Display;
   W=d.width(); H=d.height();
-  if(!setupActive&&page==filesPage)filesPrepare();
+  if(!setupActive&&page==filesPage){if(faMode<2)filesPrepare();else if(!storageMounted){filesReset();filesPrepare();}}
   d.startWrite();
   d.fillScreen(TFT_WHITE);
   uiLang=globalLang();drawHeader();
@@ -1198,8 +1308,8 @@ void draw(){
   if(setupActive)button(homeRect(),tr("CANCEL"));
   else if(page)button(homeRect(),tr("HOME"));
   else button(filesHomeButton(),tr("FILES"));
-  if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.3.2 | 180 deg":"v0.3.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  if(!setupActive&&!(page==filesPage&&faMode>=2)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
+  textAt(rotationSaved ? (rotation==3?"v0.3.3 | 180 deg":"v0.3.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -1254,6 +1364,7 @@ static void stopSetup(){
 }
 static void activateAt(int x,int y){
  if(setupActive){if(homeRect().contains(x,y)&&!rebootAt)stopSetup();return;}
+ if(page==filesPage&&faMode>=2){if(homeRect().contains(x,y)){filesReset();page=0;focus=-1;draw();}else if(faTouch(x,y)){focus=-1;draw();}return;}
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
  else if(refreshRect().contains(x,y)){if(page==filesPage)filesReset();draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
@@ -1335,6 +1446,7 @@ void loop(){
   if(rotation==3)delta=-delta;
   if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
+  if(!setupActive&&page==filesPage&&faMode>=2&&(!storageMounted||faEpoch!=sdAdminEpoch)&&faMode!=5){filesReset();focus=-1;draw();}
   if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
   if(!rebootAt&&!sdUploadSeen&&!usbPutActive)panelClockPoll();
   delay(30);
