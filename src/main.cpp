@@ -6,6 +6,7 @@
 #include <esp_system.h>
 #include <stdlib.h>
 #include "aprs.h"
+#include "aprs_history.h"
 #include "multipanel_locale.h"
 
 Preferences prefs;
@@ -98,7 +99,7 @@ static void saveSetup(){
  xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
  bool changed=ac!=aprsCall||fabsf(la-aprsLat)>0.0000005f||fabsf(lo-aprsLon)>0.0000005f||rr!=aprsRadius||server.hasArg("aa")!=aprsAll;
  for(int i=0;i<3;i++)if(watch[i]!=aprsWatch[i])changed=true;
- if(changed){loadSetupRecord(record);aprsRefresh=true;aprsClearStations();}
+ if(changed){loadSetupRecord(record);aprsRefresh=true;aprsGeneration.fetch_add(1);aprsRevision.fetch_add(1);}
  xSemaphoreGive(aprsConfigLock);
  localeRedraw=true;
  server.sendHeader("Location","/");server.send(303,"text/plain","");
@@ -183,7 +184,7 @@ static AprsStation displayed[24];
 static int shownSlots[24],shownCount=0, listStart=0;
 static Rect radarTab(int i){return {24+150*i,82,140,34};}
 static Rect radarNext(){return {790,82,145,34};}
-static bool fresh(const AprsStation& p){return p.seen&&millis()-p.seen<=1800000UL;}
+static bool fresh(const AprsStation& p){return aprsFresh(p);}
 static String metric(float v,const char* unit,int digits=0){return isfinite(v)?String(v,digits)+unit:"--";}
 static const char* stationKind(const AprsStation& p){
  if(p.table!='/')return tr("OTHER");
@@ -212,6 +213,7 @@ static void radarScreen(){
  else if(!aprsCall.length()){textAt(tr("Set APRS login in SYSTEM > SETUP"),35,125,2);}
  else textAt(String(aprsRadius,0)+" km | "+String(shownCount)+tr(" local | age <= 30 min"),35,125,2);
  textAt("RX "+String(aprsRx.load())+" POS "+String(aprsPositions.load())+" OK "+String(aprsAccepted.load())+" FIL "+String(aprsRejected.load()),520,125,2);
+ textAt("API "+String(aprsHistoryStatus.load())+" / "+String(aprsHistoryCount.load()),690,151,1);
  if(radarMode==0){
    const int cx=238,cy=317,rr=146;
    for(int r=rr/3;r<=rr;r+=rr/3)d.drawCircle(cx,cy,r,TFT_BLACK);
@@ -221,19 +223,19 @@ static void radarScreen(){
    for(int j=0;j<shownCount;j++){const auto& p=displayed[shownSlots[j]];float a=p.bearing*DEG_TO_RAD, r=rr*min(1.0f,p.km/aprsRadius);stationIcon(p,cx+int(r*sinf(a)),cy-int(r*cosf(a)));}
    textAt(tr("NEAREST STATIONS"),435,158,3);
    if(!shownCount)textAt(aprsOnline.load()?tr("No fresh mobile stations"):tr("Awaiting connection"),435,205,2);
-   for(int j=0;j<min(shownCount,6);j++){auto& p=displayed[shownSlots[j]];int y=199+j*43;stationIcon(p,447,y+10);textAt(p.call,470,y,2);textAt(metric(p.km," km",1),670,y,2);textAt(metric(p.bearing," deg"),800,y,2);d.drawFastHLine(435,y+29,495,TFT_BLACK);}
+   for(int j=0;j<min(shownCount,6);j++){auto& p=displayed[shownSlots[j]];int y=199+j*43;stationIcon(p,447,y+10);textAt(String(p.call)+(p.history?" [H]":""),470,y,2);textAt(metric(p.km," km",1),670,y,2);textAt(metric(p.bearing," deg"),800,y,2);d.drawFastHLine(435,y+29,495,TFT_BLACK);}
  }else if(radarMode==1){
    for(int i=0;i<3;i++){int y=161+i*100;auto& p=displayed[i];d.drawRoundRect(26,y,908,88,8,TFT_BLACK);textAt(aprsWatch[i].length()?aprsWatch[i]:tr("Not set"),48,y+12,3);
-     if(fresh(p)){stationIcon(p,355,y+24);textAt(stationKind(p),380,y+15,2);textAt(metric(p.km," km",1)+" / "+metric(p.bearing," deg"),550,y+15,2);textAt(String(tr("Speed "))+metric(p.speed," km/h",1)+tr("  Age ")+String((millis()-p.seen)/60000)+" min",48,y+49,2);}
+     if(fresh(p)){if(p.history)textAt("[H]",310,y+15,2);stationIcon(p,355,y+24);textAt(stationKind(p),380,y+15,2);textAt(metric(p.km," km",1)+" / "+metric(p.bearing," deg"),550,y+15,2);textAt(String(tr("Speed "))+metric(p.speed," km/h",1)+tr("  Age ")+String(aprsAge(p)/60000)+" min",48,y+49,2);}
      else textAt(tr("Waiting for fresh position"),48,y+49,2);
    }
  }else if(radarMode==2){
    if(!shownCount)textAt(tr("No fresh local stations"),35,180,3);
-   for(int j=0;j<6&&listStart+j<shownCount;j++){auto& p=displayed[shownSlots[listStart+j]];int y=161+j*52;stationIcon(p,45,y+14);textAt(p.call,72,y+5,3);textAt(stationKind(p),310,y+10,2);textAt(metric(p.km," km",1),480,y+10,2);textAt(metric(p.bearing," deg"),630,y+10,2);textAt(metric(p.speed," km/h",1),770,y+10,2);d.drawFastHLine(24,y+43,910,TFT_BLACK);}
+   for(int j=0;j<6&&listStart+j<shownCount;j++){auto& p=displayed[shownSlots[listStart+j]];int y=161+j*52;stationIcon(p,45,y+14);textAt(String(p.call)+(p.history?" [H]":""),72,y+5,2);textAt(stationKind(p),310,y+10,2);textAt(metric(p.km," km",1),480,y+10,2);textAt(metric(p.bearing," deg"),630,y+10,2);textAt(metric(p.speed," km/h",1),770,y+10,2);d.drawFastHLine(24,y+43,910,TFT_BLACK);}
  }else{
    AprsStation* p=nullptr;for(auto& q:displayed)if(fresh(q)&&!strcmp(q.call,selectedCall)){p=&q;break;}
    if(!p){textAt(tr("Position expired / no fresh data"),35,180,3);}
-   else {textAt(p->call,35,162,4);textAt(stationKind(*p),390,174,2);infoRow(220,tr("Distance / bearing"),metric(p->km," km",1)+" / "+metric(p->bearing," deg"));infoRow(275,tr("Speed / course"),metric(p->speed," km/h",1)+" / "+metric(p->course," deg"));infoRow(330,tr("Altitude / age"),metric(p->altitude," m")+" / "+String((millis()-p->seen)/60000)+" min");infoRow(385,tr("Position"),String(p->lat,5)+", "+String(p->lon,5));}
+   else {textAt(String(p->call)+(p->history?" [H]":""),35,162,4);textAt(stationKind(*p),390,174,2);infoRow(220,tr("Distance / bearing"),metric(p->km," km",1)+" / "+metric(p->bearing," deg"));infoRow(275,tr("Speed / course"),metric(p->speed," km/h",1)+" / "+metric(p->course," deg"));infoRow(330,tr("Altitude / age"),metric(p->altitude," m")+" / "+String(aprsAge(*p)/60000)+" min");infoRow(385,tr("Position"),String(p->lat,5)+", "+String(p->lon,5));}
  }
 }
 static bool radarTouch(int x,int y){
@@ -255,7 +257,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.1.6 - UI preview");
+    infoRow(195,tr("Firmware"),"0.1.7 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -323,7 +325,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.1.6 | 180 deg":"v0.1.6 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.1.7 | 180 deg":"v0.1.7 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -415,7 +417,7 @@ void setup(){
   server.on("/save",HTTP_POST,saveSetup);
   server.on("/language",HTTP_POST,saveLocale);
   aprsConfigLock=xSemaphoreCreateMutex();
-  if(aprsConfigLock)xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);
+  if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr);}
   draw();
   Serial.printf("MULTIPANEL_UI_READY width=%d height=%d\n",W,H);
 }

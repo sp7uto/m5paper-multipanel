@@ -10,11 +10,14 @@ static float aprsRadius=15, aprsLat=51.590748, aprsLon=18.736974;
 static bool aprsAll=false;
 static std::atomic<uint32_t> aprsRx(0),aprsPositions(0),aprsAccepted(0),aprsRejected(0),aprsRevision(0);
 static std::atomic<bool> aprsRefresh(false),aprsOnline(false),aprsPause(false);
-struct AprsStation {char call[16]={};float lat=0,lon=0,km=0,bearing=0,speed=NAN,course=NAN,altitude=NAN;uint32_t seen=0;char symbol=0,table=0;};
-static AprsStation aprsStations[24];
+struct AprsStation {char call[16]={};float lat=0,lon=0,km=0,bearing=0,speed=NAN,course=NAN,altitude=NAN;uint32_t seen=0,ageOffset=0;bool history=false;char symbol=0,table=0;};
+static AprsStation aprsStations[64];
+static std::atomic<uint32_t> aprsGeneration(1),aprsHistoryCount(0);
+static std::atomic<int> aprsHistoryStatus(0);
+static uint32_t aprsAge(const AprsStation& p){return millis()-p.seen+p.ageOffset;}
+static bool aprsFresh(const AprsStation& p){return p.call[0]&&aprsAge(p)<=1800000UL;}
 static portMUX_TYPE aprsMux=portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t aprsConfigLock=nullptr;
-static void aprsClearStations(){portENTER_CRITICAL(&aprsMux);for(auto& p:aprsStations)p=AprsStation();portEXIT_CRITICAL(&aprsMux);aprsRevision.fetch_add(1);}
 static bool aprsValidCall(const String& s){
  if(s.length()<3||s.length()>15)return false;
  for(unsigned i=0;i<s.length();i++)if(!isalnum((unsigned char)s[i])&&s[i]!='-')return false;
@@ -26,6 +29,14 @@ static bool aprsDigits(const String& s,int start,int count){
 }
 static bool aprsBase91(const String& s,int pos,int count,uint32_t& v){
  v=0;for(int i=0;i<count;i++){int c=s[pos+i]-33;if(c<0||c>90)return false;v=v*91+c;}return true;
+}
+static bool aprsGeo(AprsStation& p){
+ if(!isfinite(p.lat)||!isfinite(p.lon)||fabs(p.lat)>90||fabs(p.lon)>180)return false;
+ double a=aprsLat*DEG_TO_RAD,b=p.lat*DEG_TO_RAD,dl=(p.lon-aprsLon)*DEG_TO_RAD,dp=b-a;
+ double h=sin(dp/2)*sin(dp/2)+cos(a)*cos(b)*sin(dl/2)*sin(dl/2);
+ p.km=6371*2*asin(sqrt(constrain(h,0.0,1.0)));
+ p.bearing=fmod(atan2(sin(dl)*cos(b),cos(a)*sin(b)-sin(a)*cos(b)*cos(dl))*RAD_TO_DEG+360,360);
+ return true;
 }
 static bool aprsDecode(const String& s,AprsStation& p){
  if(s.length()<2)return false;
@@ -45,15 +56,27 @@ static bool aprsDecode(const String& s,AprsStation& p){
   int c=s[pos+10]-33,v=s[pos+11]-33;if(c>=0&&c<90&&v>=0&&v<=89){p.speed=(powf(1.08f,v)-1)*1.852f;p.course=c*4;}
  }
  int alt=s.indexOf("/A=",pos+13);if(alt>=0&&aprsDigits(s,alt+3,6))p.altitude=s.substring(alt+3,alt+9).toInt()*0.3048f;
- if(!isfinite(p.lat)||!isfinite(p.lon)||fabs(p.lat)>90||fabs(p.lon)>180)return false;
- double a=aprsLat*DEG_TO_RAD,b=p.lat*DEG_TO_RAD,dl=(p.lon-aprsLon)*DEG_TO_RAD,dp=b-a;
- double h=sin(dp/2)*sin(dp/2)+cos(a)*cos(b)*sin(dl/2)*sin(dl/2);
- p.km=6371*2*asin(sqrt(constrain(h,0.0,1.0)));
- p.bearing=fmod(atan2(sin(dl)*cos(b),cos(a)*sin(b)-sin(a)*cos(b)*cos(dl))*RAD_TO_DEG+360,360);
- return true;
+ return aprsGeo(p);
 }
 static int aprsWatchIndex(const char* c){for(int i=0;i<3;i++)if(aprsWatch[i].length()&&aprsWatch[i]==c)return i;return -1;}
 static bool aprsMobile(char c){return c=='>'||c=='b'||c=='['||c=='j'||c=='k'||c=='v'||c=='u'||c=='s'||c=='<'||c=='^'||c=='R';}
+// All cache access is under aprsConfigLock; UI snapshots use the same mutex.
+static bool aprsEligible(const AprsStation& p){return p.km<=aprsRadius&&(aprsAll||aprsMobile(p.symbol));}
+static void aprsStore(AprsStation p){
+ int slot=-1,empty=-1,oldest=-1;
+ for(int i=0;i<64;i++){
+  auto& q=aprsStations[i];
+  if(q.call[0]&&!strcmp(q.call,p.call)){slot=i;break;}
+  if(!aprsFresh(q)){if(empty<0)empty=i;}
+  else if(aprsWatchIndex(q.call)<0&&(oldest<0||aprsAge(q)>aprsAge(aprsStations[oldest])))oldest=i;
+ }
+ if(slot>=0){
+  auto& q=aprsStations[slot];
+  if(p.history&&aprsFresh(q)&&(!q.history||aprsAge(q)<=aprsAge(p)))return;
+ }else slot=empty>=0?empty:oldest;
+ if(slot<0)return;
+ aprsStations[slot]=p;aprsRevision.fetch_add(1);
+}
 static void aprsPacket(const String& packet){
  aprsRx.fetch_add(1);
  String frame=packet;
@@ -63,17 +86,24 @@ static void aprsPacket(const String& packet){
  AprsStation p;if(!aprsDecode(frame.substring(colon+1),p))return;
  aprsPositions.fetch_add(1);
  call.toCharArray(p.call,sizeof(p.call));p.seen=millis();
- int w=aprsWatchIndex(p.call);
- portENTER_CRITICAL(&aprsMux);
- int slot=w;
- if(w<0){
-  if(p.km>aprsRadius||(!aprsAll&&!aprsMobile(p.symbol))){aprsRejected.fetch_add(1);for(int i=3;i<24;i++)if(!strcmp(aprsStations[i].call,p.call))aprsStations[i]=AprsStation();portEXIT_CRITICAL(&aprsMux);return;}
-  slot=3;
-  for(int i=3;i<24;i++){if(!strcmp(aprsStations[i].call,p.call)){slot=i;break;}if(!aprsStations[i].seen||millis()-aprsStations[i].seen>millis()-aprsStations[slot].seen)slot=i;}
- }
- aprsStations[slot]=p;portEXIT_CRITICAL(&aprsMux);aprsAccepted.fetch_add(1);aprsRevision.fetch_add(1);
+ if(aprsWatchIndex(p.call)>=0||aprsEligible(p))aprsAccepted.fetch_add(1);else aprsRejected.fetch_add(1);
+ aprsStore(p);
 }
-static void aprsSnapshot(AprsStation* out){portENTER_CRITICAL(&aprsMux);memcpy(out,aprsStations,sizeof(aprsStations));portEXIT_CRITICAL(&aprsMux);}
+static void aprsSnapshot(AprsStation* out){
+ if(!aprsConfigLock)return;
+ xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
+ for(int i=0;i<24;i++)out[i]=AprsStation();
+ int n=3;
+ for(auto p:aprsStations){
+  if(!aprsFresh(p)||!aprsGeo(p))continue;
+  int w=aprsWatchIndex(p.call);
+  if(w>=0){out[w]=p;continue;}
+  if(!aprsEligible(p))continue;
+  if(n<24)out[n++]=p;
+  else {int far=3;for(int j=4;j<24;j++)if(out[j].km>out[far].km)far=j;if(p.km<out[far].km)out[far]=p;}
+ }
+ xSemaphoreGive(aprsConfigLock);
+}
 static void aprsWorker(void*){
  WiFiClient client;String buffer;buffer.reserve(512);bool overflow=false;uint32_t last=0;
  for(;;){
@@ -84,7 +114,7 @@ static void aprsWorker(void*){
    aprsOnline=false;if(last&&millis()-last<15000){vTaskDelay(pdMS_TO_TICKS(500));continue;}last=millis();
    if(client.connect("euro.aprs2.net",14580,4000)){
     xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
-    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.1.6 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
+    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.1.7 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
     String buddies;for(int i=0;i<3;i++)if(aprsWatch[i].length())buddies+="/"+aprsWatch[i];
     if(buddies.length())login+=" b"+buddies;
     xSemaphoreGive(aprsConfigLock);
