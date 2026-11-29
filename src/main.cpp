@@ -694,7 +694,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.3.3");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.3.4");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1761,6 +1761,17 @@ static void readerButtonLabel(const char* label,Rect r){
  // Reader uses a lighter pre-rasterized UI face; gallery retains accepted Bold.
  // Choose largest fitting font, centered; never change book font preferences.
  int width=r.w-10,height=r.h-4;
+ // Restore the original native 2x font in English reader controls when it fits.
+ // Non-ASCII keyboard keys and exceptionally narrow labels keep the safe bitmap.
+ if(page==readerPage&&uiLang==UiLang::EN&&mp_reader_ui::nativeAscii(label)){
+  auto& d=M5.Display;
+  d.setTextSize(2);
+  int tw=d.textWidth(label),th=d.fontHeight();
+  if(tw<=width&&th<=height){
+   textAt(label,r.x+(r.w-tw)/2,r.y+(r.h-th)/2,2,TFT_WHITE,TFT_BLACK);
+   return;
+  }
+ }
  const auto* bytes=reinterpret_cast<const uint8_t*>(label);uint32_t len=strlen(label);
  const ReaderFont* choices=page==readerPage?readerMediumButtonFonts:readerButtonFonts;
  const ReaderFont* selected=&choices[0];
@@ -1911,7 +1922,7 @@ static bool readerPageMarked(){
 }
 static void readerMarkIcon(bool full){
  if(!readerPageMarked())return;
- int x=full?mp_reader_ui::markX(W):W-20,y=full?mp_reader_ui::MarkTop:77,w=full?mp_reader_ui::MarkWidth:12,h=full?mp_reader_ui::MarkHeight:18;
+ int x=mp_reader_ui::markX(W),y=full?mp_reader_ui::MarkTop:mp_reader_ui::NormalMarkTop,w=mp_reader_ui::MarkWidth,h=full?mp_reader_ui::MarkHeight:mp_reader_ui::NormalMarkHeight;
  auto& d=M5.Display;d.fillRect(x,y,w,h,TFT_BLACK);
  d.fillTriangle(x,y+h-1,x+w-1,y+h-1,x+w/2,y+h-1-h/3,TFT_WHITE);
 }
@@ -2022,7 +2033,7 @@ static void readerCountdown(){
 static void readerScreen(){
  if(readerNavMode){readerNavScreen();return;}
  if(readerSettings){readerSettingsScreen();return;}
- viewText("READER",24,76,150,28);readerTocLabel(readerPath.c_str(),180,78,W-210,24,true);
+ viewText("READER",24,76,150,28);readerTocLabel(readerPath.c_str(),mp_reader_ui::NormalPathX,76,mp_reader_ui::normalPathWidth(W),20,true);
  if(readerFrameReady)readerFrame.pushSprite(0,96);else viewText(readerStatus.c_str(),24,184,W-48,32);
  readerMarkIcon(false);
  if(readerReady&&readerLength){
@@ -2197,7 +2208,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.3.3 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.3.4 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2301,8 +2312,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.3.3 | 180 deg":"v0.5.3.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.3.3",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.3.4 | 180 deg":"v0.5.3.4 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.3.4",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}

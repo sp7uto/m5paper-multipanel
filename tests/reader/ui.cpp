@@ -12,5 +12,9 @@ int main(){
   if(margin>=Gutter)assert(textWidth(width,margin,true)==width-2*margin);
  }
  assert(MarkTop>0&&MarkHeight==30&&MarkWidth==18);
+ assert(NormalMarkTop>=72&&NormalMarkTop+NormalMarkHeight<=96);
+ for(int width:widths){assert(NormalPathX+normalPathWidth(width)+MarkClearance<=markX(width));assert(normalPathWidth(width)>0);}
+ assert(nativeAscii("GO TO")&&nativeAscii("NEXT MATCH")&&nativeAscii("a"));
+ assert(!nativeAscii(u8"ą")&&!nativeAscii(u8"WRÓĆ")&&!nativeAscii("a\n"));
  puts("READER_FULLSCREEN_BOOKMARK_GEOMETRY_OK=1");
 }

@@ -1,0 +1,3 @@
+# v0.5.3.3 — hardware acceptance
+
+Owner confirms 14/15 checks: medium weight in portrait/landscape, Polish glyphs, search keyboard, unchanged gallery buttons, fully visible fullscreen bookmark ribbon in both orientations, suitable size/position, no text overlap, page-change visibility, navigation, persistence and no observed hangs. Normal reading bookmark icon not confirmed, not reported as a confirmed failure. Owner remarks English button fonts remain very slightly jagged compared to the earlier native font. v0.5.3.4 restores native English ASCII button rendering where it fits and reserves a separate normal-mode ribbon slot. No independent long-duration test.
