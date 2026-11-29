@@ -682,7 +682,7 @@ static void sdSerialPoll(){
     else if(usbPutActive)usbPutError("COMMAND_DURING_TRANSFER");
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.6");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.0");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -859,6 +859,148 @@ void infoRow(int y,const char* label,const String& value){
   d.drawFastHLine(44,y+34,W-88,TFT_BLACK);
 }
 
+// Local FILES browser: bounded sorted windows, no SD access during EPD writes.
+// This release is deliberately read-only; mutations remain in USB and WWW.
+static constexpr unsigned filesPage=9, filesRows=6, filesScanMax=512;
+struct FilesEntry {String name;uint32_t bytes=0;bool folder=false;};
+static FilesEntry filesEntries[filesRows+1],filesAnchor,filesSelected;
+static String filesPath="/multipanel",filesStatus;
+static unsigned filesCount=0,filesSort=0;
+static bool filesDirty=true,filesMounted=false,filesMore=false,filesPrev=false,filesDetail=false,filesLimited=false;
+static int filesDirection=0;
+static String filesExt(const String& name){
+ int i=name.lastIndexOf('.');String ext=i<0?String(""):name.substring(i+1);ext.toUpperCase();return ext;
+}
+static String filesKind(const FilesEntry& e){
+ if(e.folder)return "DIR";
+ String ext=filesExt(e.name);
+ if(ext=="TXT"||ext=="EPUB"||ext=="FB2"||ext=="MOBI"||ext=="PRC"||ext=="AZW3")return "BOOK";
+ if(ext=="CBZ")return "COMIC";
+ if(ext=="JPG"||ext=="JPEG"||ext=="PNG"||ext=="BMP"||ext=="QOI"||ext=="GIF"||ext=="WEBP")return "IMAGE";
+ if(ext=="PDF"||ext=="HTML"||ext=="HTM"||ext=="MD"||ext=="CSV"||ext=="JSON")return "DOC";
+ return "FILE";
+}
+static int filesCompare(const FilesEntry& a,const FilesEntry& b){
+ if(a.folder!=b.folder)return a.folder?-1:1;
+ if(filesSort==1&&!a.folder){
+  int c=filesExt(a.name).compareTo(filesExt(b.name));if(c)return c;
+ }
+ if(filesSort==2&&!a.folder&&a.bytes!=b.bytes)return a.bytes<b.bytes?-1:1;
+ String an=a.name,bn=b.name;an.toLowerCase();bn.toLowerCase();
+ int c=an.compareTo(bn);return c?c:a.name.compareTo(b.name);
+}
+static void filesReset(){
+ filesDirection=0;filesDirty=true;filesDetail=false;filesPrev=false;filesMore=false;filesCount=0;
+}
+static void filesEnter(){filesPath="/multipanel";filesReset();}
+static void filesPrepare(){
+ if(filesMounted!=storageMounted){filesMounted=storageMounted;filesReset();}
+ if(!filesDirty)return;
+ filesDirty=false;filesCount=0;filesLimited=false;filesMore=false;filesPrev=false;filesStatus="";
+ if(!storageMounted){filesStatus="SD not mounted";filesDetail=false;return;}
+ File dir=SD.open(filesPath,FILE_READ);
+ if(!dir||!dir.isDirectory()){
+  dir.close();
+  if(filesPath!="/"){filesPath="/";filesDirection=0;filesDetail=false;dir=SD.open("/",FILE_READ);}
+  if(!dir||!dir.isDirectory()){dir.close();filesStatus="Directory unavailable";return;}
+ }
+ unsigned scanned=0,n=0;bool before=false,after=false;
+ while(true){
+  File f=dir.openNextFile();if(!f)break;
+  if(scanned++>=filesScanMax){f.close();filesLimited=true;break;}
+  FilesEntry e;e.name=f.name();int slash=e.name.lastIndexOf('/');if(slash>=0)e.name=e.name.substring(slash+1);
+  e.folder=f.isDirectory();e.bytes=f.size();f.close();
+  if(!sdPathValid(sdJoin(filesPath,e.name))){filesLimited=true;continue;}
+  if(filesDirection){
+   int c=filesCompare(e,filesAnchor);
+   if(c<=0)before=true;if(c>=0)after=true;
+   if((filesDirection>0&&c<=0)||(filesDirection<0&&c>=0))continue;
+  }
+  unsigned i=0;
+  while(i<n&&(filesDirection<0?filesCompare(filesEntries[i],e)>0:filesCompare(filesEntries[i],e)<0))i++;
+  if(i<=filesRows){
+   unsigned end=min(n,filesRows);for(unsigned j=end;j>i;j--)filesEntries[j]=filesEntries[j-1];
+   filesEntries[i]=e;if(n<filesRows+1)n++;
+  }
+  if(scanned%16==0)delay(1);
+ }
+ dir.close();
+ filesCount=min(n,filesRows);
+ if(filesDirection<0){
+  for(unsigned i=0;i<filesCount/2;i++){FilesEntry e=filesEntries[i];filesEntries[i]=filesEntries[filesCount-1-i];filesEntries[filesCount-1-i]=e;}
+  filesPrev=n>filesRows;filesMore=after;
+ }else{filesPrev=filesDirection>0&&before;filesMore=n>filesRows;}
+ if(!filesCount&&filesDirection){filesDirection=0;filesDirty=true;filesPrepare();}
+}
+static String filesShort(const String& input,unsigned limit){
+ // Default EPD font has no verified Latin Extended coverage.
+ // Replace each non-ASCII UTF-8 sequence with '?' for display only.
+ String out;
+ for(unsigned i=0;i<input.length();i++){
+  unsigned char c=input[i];
+  if((c&0xC0)==0x80)continue;
+  if(out.length()>=limit){if(limit>=3)out=out.substring(0,limit-3)+"...";break;}
+  out+=char(c>=32&&c<127?c:'?');
+ }
+ return out;
+}
+static Rect filesHomeButton(){return {20,H-46,160,36};}
+static Rect filesUp(){return {24,118,140,34};}
+static Rect filesSortButton(){return {180,118,240,34};}
+static Rect filesBackPage(){return {616,118,148,34};}
+static Rect filesNextPage(){return {780,118,148,34};}
+static Rect filesRow(unsigned i){return {24,160+int(i)*53,904,48};}
+static Rect filesDetailBack(){return {24,420,180,36};}
+static void filesScreen(){
+ auto& d=M5.Display;
+ textAt(tr("FILES"),24,82,3);textAt(storageMounted?storageMiB(storageFree())+" MiB FREE":"SD OFFLINE",650,88,2);
+ textAt(filesShort(filesPath,70),24,104,1);
+ if(filesDetail){
+  textAt(tr("FILE INFO"),24,150,3);
+  String name=filesShort(filesSelected.name,120);
+  textAt(name.substring(0,70),24,200,2);if(name.length()>70)textAt(name.substring(70),24,224,2);
+  infoRow(260,tr("Type"),filesKind(filesSelected)+" / "+filesExt(filesSelected.name));
+  infoRow(315,tr("Bytes"),String(filesSelected.bytes));
+  textAt(tr("Opening in viewer: planned"),44,380,2);
+  button(filesDetailBack(),tr("BACK"));return;
+ }
+ if(filesPath!="/"&&storageMounted)button(filesUp(),tr("UP"));
+ const char* sorts[]={tr("NAME"),tr("TYPE"),tr("SIZE")};
+ String sort=String(tr("SORT"))+": "+sorts[filesSort];if(storageMounted)button(filesSortButton(),sort.c_str());
+ if(filesPrev)button(filesBackPage(),tr("PREV"));if(filesMore)button(filesNextPage(),tr("NEXT"));
+ if(filesStatus.length()){textAt(tr(filesStatus.c_str()),24,190,3);return;}
+ if(!filesCount)textAt(tr("Empty directory"),24,190,3);
+ for(unsigned i=0;i<filesCount;i++){
+  const auto& e=filesEntries[i];Rect r=filesRow(i);
+  if(e.folder){d.drawRect(r.x+8,r.y+14,30,22,TFT_BLACK);d.drawRect(r.x+8,r.y+8,14,6,TFT_BLACK);}
+  else{d.drawRect(r.x+12,r.y+7,21,30,TFT_BLACK);d.drawFastHLine(r.x+16,r.y+25,13,TFT_BLACK);}
+  textAt(filesShort(e.name,49),r.x+52,r.y+10,2);
+  textAt(filesKind(e),r.x+660,r.y+10,2);
+  textAt(e.folder?String("-"):String(e.bytes)+" B",r.x+760,r.y+10,2);
+  d.drawFastHLine(r.x,r.y+r.h,r.w,TFT_BLACK);
+ }
+ if(filesLimited)textAt(tr("SCAN LIMITED: 512 entries / invalid names"),24,475,1);
+}
+static bool filesTouch(int x,int y){
+ if(filesDetail){if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}return false;}
+ if(!storageMounted)return false;
+ if(filesUp().contains(x,y)&&filesPath!="/"){filesPath=sdParent(filesPath);filesReset();return true;}
+ if(filesSortButton().contains(x,y)){filesSort=(filesSort+1)%3;filesReset();return true;}
+ if(filesBackPage().contains(x,y)&&filesPrev&&filesCount){filesAnchor=filesEntries[0];filesDirection=-1;filesDirty=true;return true;}
+ if(filesNextPage().contains(x,y)&&filesMore&&filesCount){filesAnchor=filesEntries[filesCount-1];filesDirection=1;filesDirty=true;return true;}
+ for(unsigned i=0;i<filesCount;i++)if(filesRow(i).contains(x,y)){
+  String path=sdJoin(filesPath,filesEntries[i].name);
+  // Revalidate a displayed entry before following it; external clients may
+  // have renamed it since the last directory scan.
+  File f=SD.open(path,FILE_READ);
+  if(!f||f.isDirectory()!=filesEntries[i].folder){f.close();filesReset();return true;}
+  if(f.isDirectory()){f.close();filesPath=path;filesReset();}
+  else{filesSelected=filesEntries[i];filesSelected.bytes=f.size();f.close();filesDetail=true;}
+  return true;
+ }
+ return false;
+}
+
 static uint8_t radarMode=0;
 static char selectedCall[16]={};
 static uint32_t radarDrawAt=0, radarRevision=0;
@@ -941,7 +1083,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.2.6 - UI preview");
+    infoRow(195,tr("Firmware"),"0.3.0 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -971,7 +1113,11 @@ static Rect focusRects[24];static int focusCount=0;
 static void collectFocus(){
  focusCount=0;auto add=[](Rect r){if(focusCount<24)focusRects[focusCount++]=r;};
  if(setupActive){add(homeRect());return;}
- if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));}
+ if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());}
+ else if(page==filesPage){
+  if(filesDetail)add(filesDetailBack());
+  else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
+ }
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
  else if(page==4){
    for(int i=0;i<3;i++)add(radarTab(i));
@@ -1001,17 +1147,18 @@ static void drawSetup(){
 void draw(){
   auto& d=M5.Display;
   W=d.width(); H=d.height();
+  if(!setupActive&&page==filesPage)filesPrepare();
   d.startWrite();
   d.fillScreen(TFT_WHITE);
   uiLang=globalLang();drawHeader();
-  if(setupActive)drawSetup();else if(page==0)drawHome();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
+  if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
   uiLang=globalLang();
   d.drawFastHLine(20,H-50,W-40,TFT_BLACK);
   if(setupActive)button(homeRect(),tr("CANCEL"));
   else if(page)button(homeRect(),tr("HOME"));
-  else textAt(tr("Tap a module"),20,H-34,2);
+  else button(filesHomeButton(),tr("FILES"));
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.2.6 | 180 deg":"v0.2.6 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.3.0 | 180 deg":"v0.3.0 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -1067,11 +1214,13 @@ static void stopSetup(){
 static void activateAt(int x,int y){
  if(setupActive){if(homeRect().contains(x,y)&&!rebootAt)stopSetup();return;}
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
- else if(refreshRect().contains(x,y))draw();
+ else if(refreshRect().contains(x,y)){if(page==filesPage)filesReset();draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
  else if(page==4&&radarTouch(x,y)){focus=-1;draw();}
+ else if(page==filesPage&&filesTouch(x,y)){focus=-1;draw();}
+ else if(!page&&filesHomeButton().contains(x,y)){page=filesPage;filesEnter();focus=-1;draw();}
  else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(x,y)){page=i+1;focus=-1;draw();break;}}
 }
 void setup(){
