@@ -79,7 +79,8 @@ static void aprsDiagnostics(){
 static void storageDiagnostics(){
  if(!setupAuthorized())return;
  String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel STORAGE</title><h1>STORAGE</h1><p><a href='/'>SETUP</a> | <a href='/files'>SD card / Karta SD</a></p><pre>";
- h+="SD_MOUNTED="+String(storageMounted?1:0)+"\nSD_TYPE="+storageType+"\nSD_CARD_MIB="+storageMiB(storageCardBytes)+"\nSD_TOTAL_MIB="+storageMiB(storageTotalBytes)+"\nSD_USED_MIB="+storageMiB(storageUsedBytes)+"\nSD_FREE_MIB="+storageMiB(storageFree())+"\nSD_TEST_OK="+String(storageVerified?1:0)+"\nSD_STATUS="+storageStatus+"\nSD_TEST_FILE=/multipanel/storage-test.txt</pre><p>Capacity refreshed after file operations / Pojemność aktualizowana po operacjach. No automatic formatting.</p></html>";
+ h+="SD_MOUNTED="+String(storageMounted?1:0)+"\nSD_TYPE="+storageType+"\nSD_CARD_MIB="+storageMiB(storageCardBytes)+"\nSD_TOTAL_MIB="+storageMiB(storageTotalBytes)+"\nSD_USED_MIB="+storageMiB(storageUsedBytes)+"\nSD_FREE_MIB="+storageMiB(storageFree())+"\nSD_TEST_OK="+String(storageVerified?1:0)+"\nSD_STATUS="+storageStatus+"\nSD_TEST_FILE=/multipanel/storage-test.txt</pre><p>Capacity refreshed after file operations / Pojemność aktualizowana po operacjach. No automatic formatting.</p>";
+ h+="<form method=post action='/sd-lifecycle'><input type=hidden name=nonce value='"+esc(setupNonce)+"'><button name=action value='"+(storageMounted?String("unmount"):String("mount"))+"'>"+(storageMounted?webTr("Unmount SD","Odmontuj SD"):webTr("Mount SD","Zamontuj SD"))+"</button></form><p>"+webTr("Temporary upload candidates are marked in the file browser. Remove one only after inspecting it.","Pozostałości transferów oznaczono w przeglądarce plików. Usuń wybrany plik dopiero po sprawdzeniu.")+"</p></html>";
  server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
 }
 // SD-only file manager. All calls run on the main task; no SD access
@@ -483,6 +484,64 @@ static void storageDelete(){
  server.sendHeader("Location","/files?p="+sdUrl(sdParent(path)));server.send(303,"text/plain","");
 }
 
+// SD lifecycle is serialized on the main task; never stop shared SPI.
+static const char* sdLifecycle(bool mount){
+ if(rebootAt||usbPutActive||sdUploadSeen)return "BUSY";
+ if(mount){
+  if(!storageMounted)storageInit(false);
+  if(!storageMounted){localeRedraw=true;return "MOUNT_FAILED";}
+ }else if(!storageUnmount()){localeRedraw=true;return "UNMOUNT_FAILED";}
+ localeRedraw=true;return nullptr;
+}
+static bool sdTempName(const String& n){
+ if(!n.startsWith(".mp-upload-")||!n.endsWith(".part")||n.length()<17||n.length()>24)return false;
+ for(unsigned i=11;i<n.length()-5;i++){char c=n[i];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;}
+ return true;
+}
+// Only the exact enumerated regular file with the reserved upload name.
+// Parent resolution rejects aliases; never remove directories or ordinary files.
+static bool sdTempExists(const String& path){
+ if(!sdPathValid(path)||path=="/")return false;
+ String parent=sdParent(path),name=path.substring(path.lastIndexOf('/')+1);
+ if(!sdTempName(name)||!sdAdminCanonical(parent))return false;
+ File d=SD.open(parent,FILE_READ);if(!d||!d.isDirectory()){d.close();return false;}
+ bool found=false;
+ for(unsigned i=0;i<512;i++){
+  File e=d.openNextFile();if(!e)break;
+  String actual=e.name();int slash=actual.lastIndexOf('/');if(slash>=0)actual=actual.substring(slash+1);
+  found=actual==name&&!e.isDirectory();e.close();if(found)break;if(i%32==0)delay(1);
+ }
+ d.close();return found;
+}
+static const char* sdTempRemove(const String& path){
+ if(!storageMounted||rebootAt||usbPutActive||sdUploadSeen)return "NOT_READY_OR_BUSY";
+ if(!sdTempExists(path))return "NOT_A_LISTED_TEMP_FILE";
+ if(!SD.remove(path)||SD.exists(path))return "DELETE_FAILED_INSPECT_SD";
+ sdRefreshUsage();return nullptr;
+}
+static void storageLifecyclePost(){
+ if(!setupAuthorized())return;
+ if(!setupNonce.length()||server.arg("nonce")!=setupNonce){server.send(403,"text/plain","Forbidden");return;}
+ String action=server.arg("action");
+ if(action!="mount"&&action!="unmount"){server.send(400,"text/plain","Invalid action");return;}
+ const char* error=sdLifecycle(action=="mount");
+ if(error){server.send(409,"text/plain",error);return;}
+ server.sendHeader("Location","/storage");server.send(303,"text/plain","");
+}
+static void storageTempConfirm(){
+ if(!setupAuthorized())return;
+ String path=server.arg("p");
+ if(!storageMounted||!sdTempExists(path)){server.send(404,"text/plain","Temporary file not found");return;}
+ String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><h1>"+String(webTr("Interrupted upload candidate","Pozostalość transferu"))+"</h1><p>"+esc(path)+"</p><p>"+webTr("Reserved temporary filename. Inspect before deleting.","Zastrzeżona nazwa tymczasowa. Sprawdź przed usunięciem.")+"</p><p><a href='/files?p="+sdUrl(sdParent(path))+"'>"+webTr("Back","Wróć")+"</a></p><form method=post action='/sd-temp-delete'><input type=hidden name=p value='"+esc(path)+"'><input type=hidden name=nonce value='"+esc(setupNonce)+"'><label><input type=checkbox name=confirm value=DELETE required> "+webTr("Delete this temporary file only","Usuń tylko ten plik tymczasowy")+"</label><button>"+webTr("Delete","Usuń")+"</button></form></html>";
+ server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
+}
+static void storageTempDelete(){
+ if(!setupAuthorized())return;
+ if(!setupNonce.length()||server.arg("nonce")!=setupNonce||server.arg("confirm")!="DELETE"){server.send(403,"text/plain","Confirmation required");return;}
+ String path=server.arg("p");const char* error=sdTempRemove(path);if(error){server.send(409,"text/plain",error);return;}
+ server.sendHeader("Location","/files?p="+sdUrl(sdParent(path)));server.send(303,"text/plain","");
+}
+
 // USB path arguments use percent encoding (UTF-8 bytes), one token each.
 // GET returns bounded hex data; the caller verifies a separate SHA256 result.
 static bool usbDecodePath(const String& encoded,String& path){
@@ -507,8 +566,8 @@ static void usbAdminResult(const char* error){
  else Serial.println("MP_SD_END=OK");
 }
 static void usbSdInfo(){
- if(!storageMounted){usbAdminResult("NOT_MOUNTED");return;}
- sdRefreshUsage();
+ if(storageMounted)sdRefreshUsage();
+ Serial.printf("MP_SD_MOUNTED=%d\nMP_SD_TEST_OK=%d\n",storageMounted?1:0,storageVerified?1:0);
  Serial.printf("MP_SD_CARD_BYTES=%llu\nMP_SD_TOTAL_BYTES=%llu\nMP_SD_USED_BYTES=%llu\nMP_SD_FREE_BYTES=%llu\n",
  (unsigned long long)storageCardBytes,(unsigned long long)storageTotalBytes,(unsigned long long)storageUsedBytes,(unsigned long long)storageFree());
  Serial.println("MP_SD_STATUS="+storageStatus);usbAdminResult(nullptr);
@@ -559,16 +618,39 @@ static void usbSdGet(const String& args){
  for(unsigned k=0;k<want;k++){hex[2*k]=digits[buf[k]>>4];hex[2*k+1]=digits[buf[k]&15];}hex[2*want]=0;
  Serial.printf("MP_SD_GET=%lu,%lu,%s\n",(unsigned long)offset,(unsigned long)size,hex);usbAdminResult(nullptr);
 }
+static void usbSdTempList(const String& encoded){
+ String path;if(!usbDecodePath(encoded,path)||!sdAdminCanonical(path)){usbAdminResult("INVALID_PATH");return;}
+ File d=SD.open(path,FILE_READ);if(!d||!d.isDirectory()){d.close();usbAdminResult("NOT_DIRECTORY");return;}
+ unsigned count=0,scanned=0;bool truncated=false;
+ while(true){
+  File e=d.openNextFile();if(!e)break;
+  if(scanned>=512){e.close();truncated=true;break;}
+  scanned++;
+  String name=e.name();int slash=name.lastIndexOf('/');if(slash>=0)name=name.substring(slash+1);
+  if(!e.isDirectory()&&sdTempName(name)){
+   Serial.printf("MP_SD_TEMP=%lu,%s\n",(unsigned long)e.size(),sdUrl(sdJoin(path,name)).c_str());count++;
+  }
+  e.close();delay(1);
+ }
+ d.close();Serial.printf("MP_SD_TEMP_COUNT=%u\nMP_SD_TEMP_TRUNCATED=%u\n",count,truncated?1:0);usbAdminResult(nullptr);
+}
+
 static bool usbSdAdmin(const String& line){
  if(!line.startsWith("MP SD "))return false;
  String cmd=line.substring(6);
  if(cmd=="INFO"){usbSdInfo();return true;}
+ if(cmd=="MOUNT"||cmd=="UNMOUNT"){usbAdminResult(sdLifecycle(cmd=="MOUNT"));return true;}
  if(!storageMounted||rebootAt){usbAdminResult("NOT_READY");return true;}
  if(cmd.startsWith("LS ")){usbSdList(cmd.substring(3),false);return true;}
  if(cmd.startsWith("TREE ")){usbSdList(cmd.substring(5),true);return true;}
  if(cmd.startsWith("SHA256 ")){usbSdHash(cmd.substring(7));return true;}
  if(cmd.startsWith("GET ")){usbSdGet(cmd.substring(4));return true;}
  String path;
+ if(cmd.startsWith("TEMP LS ")){usbSdTempList(cmd.substring(8));return true;}
+ if(cmd.startsWith("TEMP RM ")){
+  String args=cmd.substring(8);int split=args.lastIndexOf(' ');
+  usbAdminResult(split>0&&args.substring(split+1)=="DELETE"&&usbDecodePath(args.substring(0,split),path)?sdTempRemove(path):"CONFIRMATION_REQUIRED");return true;
+ }
  if(cmd.startsWith("MKDIR ")){
   usbAdminResult(usbDecodePath(cmd.substring(6),path)?sdAdminMkdir(path):"INVALID_PATH");return true;
  }
@@ -599,7 +681,7 @@ static void sdSerialPoll(){
     else if(usbPutActive)usbPutError("COMMAND_DURING_TRANSFER");
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.4");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.5");
     else usbSdAdmin(String(line));
    }
    len=0;overflow=false;continue;
@@ -633,7 +715,8 @@ static void storageBrowse(){
   bool folder=entry.isDirectory();
   if(sdPathValid(child)){
    h+="<tr><td>"+esc(name)+(folder?"/":"")+"</td><td>"+(folder?String("-"):String((unsigned long)entry.size()))+"</td><td><a href='"+(folder?String("/files?p="):String("/sd-download?p="))+sdUrl(child)+"'>"+(folder?webTr("Open","Otwórz"):webTr("Download","Pobierz"))+"</a>";
-   if(!sdAdminProtected(child))h+=" | <a href='/sd-manage?p="+sdUrl(child)+"'>"+webTr("Manage","Zarządzaj")+"</a>";
+   if(!folder&&sdTempName(name))h+=" | <a href='/sd-temp?p="+sdUrl(child)+"'>"+webTr("Temporary upload","Plik tymczasowy")+"</a>";
+   else if(!sdAdminProtected(child))h+=" | <a href='/sd-manage?p="+sdUrl(child)+"'>"+webTr("Manage","Zarządzaj")+"</a>";
    h+="</td></tr>";
   }
   listed++;entry.close();
@@ -714,6 +797,7 @@ Rect tileRect(unsigned i) {
   return {left+int(i%4)*(w+gap),top+int(i/4)*(h+gap),w,h};
 }
 Rect setupRect(){return {44,420,210,36};}
+Rect sdLifecycleRect(){return {700,420,210,36};}
 Rect homeRect(){return {20,H-46,160,36};}
 Rect rotateRect(){return {W/2+130,H-46,145,36};}
 Rect refreshRect(){return {W-180,H-46,160,36};}
@@ -854,12 +938,13 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.2.4 - UI preview");
+    infoRow(195,tr("Firmware"),"0.2.5 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
     textAt(storageMounted?("SD "+storageMiB(storageFree())+" MiB free"):"SD "+storageStatus,600,362,2);
     button(setupRect(),tr("SETUP"));
+    button(sdLifecycleRect(),storageMounted?(uiLang==UiLang::PL?"ODMONTUJ SD":"UNMOUNT SD"):(uiLang==UiLang::PL?"ZAMONTUJ SD":"MOUNT SD"));
     if(connected)textAt("http://"+WiFi.localIP().toString()+"/",280,429,2);
   }else if(i==2){
     infoRow(195,"Wi-Fi",connected?tr("Connected"):tr("Offline"));
@@ -884,7 +969,7 @@ static void collectFocus(){
  focusCount=0;auto add=[](Rect r){if(focusCount<24)focusRects[focusCount++]=r;};
  if(setupActive){add(homeRect());return;}
  if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));}
- else if(page==1)add(setupRect());
+ else if(page==1){add(setupRect());add(sdLifecycleRect());}
  else if(page==4){
    for(int i=0;i<3;i++)add(radarTab(i));
    if(radarMode==0){for(int j=0;j<min(shownCount,6);j++)add({435,199+j*43,495,40});}
@@ -923,7 +1008,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.2.4 | 180 deg":"v0.2.4 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.2.5 | 180 deg":"v0.2.5 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -982,6 +1067,7 @@ static void activateAt(int x,int y){
  else if(refreshRect().contains(x,y))draw();
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
+ else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
  else if(page==4&&radarTouch(x,y)){focus=-1;draw();}
  else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(x,y)){page=i+1;focus=-1;draw();break;}}
 }
@@ -1025,6 +1111,9 @@ void setup(){
   server.on("/sd-manage",HTTP_GET,storageManage);
   server.on("/sd-move",HTTP_POST,storageMove);
   server.on("/sd-delete",HTTP_POST,storageDelete);
+  server.on("/sd-lifecycle",HTTP_POST,storageLifecyclePost);
+  server.on("/sd-temp",HTTP_GET,storageTempConfirm);
+  server.on("/sd-temp-delete",HTTP_POST,storageTempDelete);
   server.on("/language",HTTP_POST,saveLocale);
   aprsConfigLock=xSemaphoreCreateMutex();
   if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}

@@ -12,7 +12,13 @@ static String storageStatus="NOT_TESTED",storageType="UNKNOWN";
 static constexpr const char* storageDir="/multipanel";
 static constexpr const char* storageFile="/multipanel/storage-test.txt";
 static constexpr const char* storagePayload="MultiPanel storage test v1\n";
-static void storageInit(){
+static void storageResetState(const char* status){
+ storageMounted=false;storageVerified=false;storageCardBytes=0;storageTotalBytes=0;storageUsedBytes=0;
+ storageType="UNKNOWN";storageStatus=status;
+}
+static void storageInit(bool initialize=true){
+ if(storageMounted)return;
+ storageResetState("MOUNTING");
  pinMode(4,OUTPUT);digitalWrite(4,HIGH);
  pinMode(15,OUTPUT);digitalWrite(15,HIGH);
  SPI.begin(14,13,12,4);
@@ -21,6 +27,7 @@ static void storageInit(){
  storageMounted=true;
  storageType=SD.cardType()==CARD_SDHC?"SDHC/SDXC":SD.cardType()==CARD_SD?"SDSC":SD.cardType()==CARD_MMC?"MMC":"UNKNOWN";
  storageCardBytes=SD.cardSize();storageTotalBytes=SD.totalBytes();storageUsedBytes=SD.usedBytes();
+ if(!initialize&&!SD.exists(storageFile)){storageStatus="TEST_FILE_MISSING";return;}
  if(!SD.exists(storageDir)&&!SD.mkdir(storageDir)){storageStatus="MKDIR_FAILED";return;}
  if(!SD.exists(storageFile)){
   File f=SD.open(storageFile,FILE_WRITE);
@@ -36,6 +43,15 @@ static void storageInit(){
  storageVerified=ok;
  storageStatus=ok?"READBACK_OK":"TEST_FILE_MISMATCH";
  storageUsedBytes=SD.usedBytes();
+}
+// SD.end() releases SD/VFS, not the shared SPI bus used by IT8951.
+// All files must be closed and all SD I/O idle before this call.
+static bool storageUnmount(){
+ if(!storageMounted)return true;
+ SD.end();
+ bool ok=SD.cardType()==CARD_NONE;
+ storageResetState(ok?"UNMOUNTED":"UNMOUNT_FAILED");
+ return ok;
 }
 static String storageMiB(uint64_t bytes){return String((unsigned long)(bytes/1048576ULL));}
 static uint64_t storageFree(){return storageTotalBytes>=storageUsedBytes?storageTotalBytes-storageUsedBytes:0;}
