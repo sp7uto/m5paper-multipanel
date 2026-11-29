@@ -1,0 +1,5 @@
+# v0.2.0 hardware test / Test sprzetowy
+
+Owner report: SD mounted, SDHC/SDXC, physical 7580 MiB, filesystem 7572 MiB, free 7571 MiB, SD_TEST_OK=1, SD_STATUS=READBACK_OK. Downloaded storage-test.txt content matches `MultiPanel storage test v1`. HTTPS now succeeds with PEM trust roots: API_STATUS=200 API_HTTP=200 API_TRANSPORT=0 API_ATTEMPTS=2 API_BYTES=2878 API_ROWS=19 API_AGE_REJECTED=7 API_POSITIONS=12 API_ERROR empty. APRS-IS ONLINE, RX=17 POS=6 OK=1 FIL=5 CACHE_FRESH=12 LOCAL=1 WATCHED=1 FREE_HEAP=185148 RADIUS_KM=20 ALL_TYPES=0. API accepted positions are row count, not necessarily unique stations. No evidence of API failure in this report.
+
+User reported chat acceptance form rendered as source; this is not an observed firmware defect. SD download and successful API operation confirmed; full UI regression and authentication/path-traversal tests not explicitly confirmed by this report. Keep existing PEM validation and firmware settings. Next planned stage v0.2.1 authenticated streaming uploads and directory creation, with CSRF checks, bounded transfers, temporary files, no overwrite by default, no destructive card operations.
