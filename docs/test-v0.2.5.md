@@ -1,0 +1,7 @@
+# v0.2.5 hardware acceptance — STORAGE maintenance
+
+Owner report: MP_VERSION=0.2.5. Initial card mounted and READBACK_OK, 7948206080 card bytes, 7939817472 filesystem bytes, 1015808 used bytes, 7938801664 free bytes. All 16 library samples independently matched SHA256 before and after logical unmount/remount and administrative tests.
+
+Confirmed: SD_UNMOUNT_OK=1, UNMOUNTED_ACCESS_BLOCKED=1, SD_REMOUNT_OK=1; mounted=0 and zeroed counters while unmounted, original capacities and READBACK_OK after remount. TEMP_SCAN_OK=1: zero candidates and no truncation in books, images, documents. Test file containing abc uploaded and SHA256 verified, renamed and verified again; FILE_RENAME_OK=1, FILE_RENAME_SHA256_OK=1. DIRECTORY_RENAME_OK=1. Existing destination rejected with DESTINATION_EXISTS_OR_INSIDE_SOURCE, OVERWRITE_BLOCKED=1. Test objects removed, TEST_CLEANUP_OK=1. Final LIBRARY_VERIFIED=16/16, STORAGE_MAINTENANCE_OK=1, MULTIPANEL_V025_TEST_OK=1.
+
+USB lifecycle and administration positive paths plus mounted-access and overwrite rejection accepted. No physical removal was attempted. Low-level power-loss durability, actual temporary candidate deletion, nonempty directory removal rejection, web management forms/authentication, on-device lifecycle controls and APRS/UI regression remain unconfirmed by this report. Formatting and recursive erase remain deliberately unavailable. Preserve sample library. Next planned feature: persistent APRS cache, bounded writes and freshness validation using trustworthy UTC; no storage operations from APRS worker tasks.
