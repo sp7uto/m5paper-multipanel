@@ -1832,8 +1832,8 @@ static void readerToolScreen(){
   Rect r=marks?readerMarkOpen(i):readerToolRow(i);
   M5.Display.drawRect(r.x,r.y,r.w,r.h,TFT_BLACK);
   String snippet=readerSnippet(pos,!marks),meta=readerToolMeta(pos);
-  readerTocLabel(snippet.c_str(),r.x+6,r.y+1,r.w-12,27);
-  readerTocLabel(meta.c_str(),r.x+6,r.y+28,r.w-12,18,true);
+  readerTocLabel(snippet.c_str(),r.x+6,r.y+1,r.w-12,25);
+  readerTocLabel(meta.c_str(),r.x+6,r.y+26,r.w-12,21,true);
   if(marks&&readerMarksWritable)readerToolButton(readerMarkDelete(i),"DEL");
  }
  if(readerListStart)readerToolButton(readerToolBottom(0),"PREV");
@@ -2203,7 +2203,7 @@ static void collectFocus(){
  if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());add(galleryHomeButton());add(readerHomeButton());}
  else if(page==readerPage){
   if(readerFull){focus=-1;return;}
-  if(readerNavMode==1){for(int i=0;i<11;i++)if(readerNavEnabled(i))add(readerNavButton(i));}
+  if(readerNavMode==1){for(int i=0;i<16;i++)if(readerNavEnabled(i))add(readerNavButton(i));}
   else if(readerNavMode==2){for(int i=0;i<readerTocRows()&&readerNavigation&&readerTocStart+i<readerNavigation->toc;i++)add(readerTocRow(i));if(readerTocStart)add(readerNavBottom(0));add(readerNavBottom(1));if(readerNavigation&&readerTocStart+readerTocRows()<readerNavigation->toc)add(readerNavBottom(2));}
   else if(readerNavMode==5||readerNavMode==8){
    bool marks=readerNavMode==5;unsigned count=marks?readerMarks.count:readerHits.count;
