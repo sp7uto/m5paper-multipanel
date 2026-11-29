@@ -1,0 +1,5 @@
+# v0.2.4 hardware acceptance — USB SD administration
+
+Owner report: MP_VERSION=0.2.4; MP_SD_STATUS=READBACK_OK; card 7948206080 bytes, filesystem 7939817472 bytes, used 1015808 bytes, free 7938801664 bytes. Tree contained 20 entries: three directories, 16 sample files and storage-test.txt; no truncation. LIBRARY_VERIFIED=16/16, USB_DOWNLOAD_OK=1, USB_DOWNLOAD_SHA256_OK=1, MKDIR_OK=1, MOVE_OK=1, DELETE_EMPTY_DIR_OK=1, SD_ADMIN_TEST_OK=1, MULTIPANEL_V024_TEST_OK=1. Final tree identical to initial tree. All 16 samples survived firmware update and independently matched manifest hashes. Successful EPUB download over USB and SHA256 comparison. Unique empty test directory created, renamed, removed; no original samples modified.
+
+USB positive-path tests accepted. Web management authentication/nonce/forms, conflict rejection, nonempty-directory rejection, file deletion, interrupted-transfer behavior, and APRS/UI regression are not established by this report. Safe unmount/remount and formatting not yet implemented. Do not format or erase sample library as part of routine testing.
