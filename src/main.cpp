@@ -16,6 +16,7 @@
 #include "reader_fonts_generated.h"
 #include <esp32/rom/miniz.h>
 #include "reader_epub.h"
+#include "reader_touch.h"
 
 Preferences prefs;
 WebServer server(80);
@@ -690,7 +691,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.2");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.2.1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1733,16 +1734,28 @@ static bool readerNavTouch(int x,int y){
  return false;
 }
 
+static bool readerPageTouch(int x,int y){
+ if(!readerReady||!readerFrameReady)return false;
+ if(x<0||x>=W||y<0||y>=H||(!readerFull&&(y<96||y-96>=readerViewHeight())))return false;
+ // A resolved hyperlink wins even in the left/right page-turn areas.
+ if(readerFollowLink(x,y))return true;
+ switch(mp_reader_touch::zone(x,y,W,H,readerFull,readerViewHeight())){
+  case mp_reader_touch::Action::Previous:return readerPrev();
+  case mp_reader_touch::Action::Next:return readerNext();
+  case mp_reader_touch::Action::Controls:readerToggleFull();return true;
+  default:return false;
+ }
+}
 static bool readerTouch(int x,int y){
  if(readerNavMode)return readerNavTouch(x,y);
- if(readerFull){if(!readerFollowLink(x,y))readerToggleFull();return true;}
+ if(readerFull)return readerPageTouch(x,y);
  if(readerSettings)return readerSettingsTouch(x,y);
  for(int i=0;i<6;i++)if(readerControl(i).contains(x,y)){
   if(i==0)readerBackToFiles();
   else if(readerReady){if(i==1)readerPrev();else if(i==2){readerSettings=true;readerSavePosition();}else if(i==3)readerToggleFull();else if(i==4)readerNext();else if(i==5){readerNavMode=1;readerSavePosition();}}
   return true;
  }
- return readerFollowLink(x,y);
+ return readerPageTouch(x,y);
 }
 static int readerRemaining(){
  if(!readerPrefs.automatic||!readerDeadline)return -1;
@@ -1933,7 +1946,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.2.1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2029,8 +2042,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");button(readerHomeButton(),"READER");}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.2 | 180 deg":"v0.5.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.2",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.2.1 | 180 deg":"v0.5.2.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.2.1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2087,7 +2100,7 @@ static void stopSetup(){
 static void activateAt(int x,int y){
  if(setupActive){if(homeRect().contains(x,y)&&!rebootAt)stopSetup();return;}
  if(page==readerPage){
-  if(readerFull){readerTouch(x,y);focus=-1;draw();return;}
+  if(readerFull){if(readerTouch(x,y)){focus=-1;draw();}return;}
   if(readerExitButton().contains(x,y)){page=0;readerRelease();focus=-1;draw();}
   else if(readerOrientationButton().contains(x,y)){readerToggleOrientation();focus=-1;draw();}
   else if(!readerSettings&&!readerNavMode&&readerReloadButton().contains(x,y)){String p=readerPath;readerOpen(p);focus=-1;draw();}
