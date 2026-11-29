@@ -1,4 +1,5 @@
 #include <M5Unified.h>
+#include <esp_heap_caps.h>
 #include <math.h>
 #include <WiFi.h>
 #include <Preferences.h>
@@ -686,7 +687,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.3");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.4.0");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1088,6 +1089,120 @@ static bool faTouch(int x,int y){
  return false;
 }
 
+// Gallery is read-only. Decode from bounded PSRAM input to a RAM sprite
+// before acquiring the display transaction; SD and EPD share SPI.
+static constexpr unsigned galleryPage=10;
+static constexpr int galleryW=912,galleryH=332;
+static constexpr size_t galleryMaxBytes=2*1024*1024;
+static M5Canvas galleryCanvas(&M5.Display);
+static String galleryPath,galleryStatus;
+static uint32_t galleryWidth=0,galleryHeight=0,galleryBytes=0;
+static bool galleryReady=false,galleryDirty=false;
+static uint32_t galleryEpoch=0;
+static unsigned galleryFormat(const String& path){
+ int dot=path.lastIndexOf('.');String ext=dot<0?"":path.substring(dot+1);ext.toUpperCase();
+ if(ext=="JPG"||ext=="JPEG")return 1;
+ if(ext=="PNG")return 2;
+ if(ext=="BMP")return 3;
+ if(ext=="QOI")return 4;
+ return 0;
+}
+static uint32_t galleryBE32(const uint8_t* p){return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3];}
+static uint32_t galleryLE32(const uint8_t* p){return uint32_t(p[3])<<24|uint32_t(p[2])<<16|uint32_t(p[1])<<8|p[0];}
+static bool galleryDimensions(const uint8_t* p,size_t n,unsigned kind,uint32_t& width,uint32_t& height){
+ width=height=0;
+ if(kind==1){
+  if(n<4||p[0]!=0xff||p[1]!=0xd8)return false;
+  size_t at=2;
+  while(at+3<n){
+   if(p[at++]!=0xff)return false;
+   while(at<n&&p[at]==0xff)at++;
+   if(at>=n)return false;
+   unsigned mark=p[at++];
+   if(mark==0xd9||mark==0xda)return false;
+   if(mark==0x01||(mark>=0xd0&&mark<=0xd7))continue;
+   if(at+2>n)return false;
+   size_t size=(size_t(p[at])<<8)|p[at+1];
+   if(size<2||size>n-at)return false;
+   // Baseline JPEG only; progressive is intentionally not accepted.
+   if(mark==0xc0){
+    if(size<8||p[at+2]!=8)return false;
+    height=uint32_t(p[at+3])<<8|p[at+4];width=uint32_t(p[at+5])<<8|p[at+6];break;
+   }
+   if(mark==0xc1||mark==0xc2||mark==0xc3||mark==0xc5||mark==0xc6||mark==0xc7||mark==0xc9||mark==0xca||mark==0xcb||mark==0xcd||mark==0xce||mark==0xcf)return false;
+   at+=size;
+  }
+ }else if(kind==2){
+  const uint8_t sig[]={137,80,78,71,13,10,26,10};
+  if(n<33||memcmp(p,sig,8)||galleryBE32(p+8)!=13||memcmp(p+12,"IHDR",4))return false;
+  width=galleryBE32(p+16);height=galleryBE32(p+20);
+  if(p[24]>8||p[26]||p[27]||p[28])return false; // noninterlaced <=8-bit samples
+ }else if(kind==3){
+  if(n<54||p[0]!='B'||p[1]!='M'||galleryLE32(p+14)<40||galleryLE32(p+30)!=0)return false;
+  width=galleryLE32(p+18);uint32_t raw=galleryLE32(p+22);height=(raw&0x80000000UL)?0UL-raw:raw;
+  unsigned bpp=unsigned(p[28])|(unsigned(p[29])<<8);
+  if(p[26]!=1||p[27]!=0||(bpp!=24&&bpp!=32&&bpp!=8&&bpp!=4&&bpp!=1))return false;
+  uint64_t row=((uint64_t(width)*bpp+31)/32)*4,off=galleryLE32(p+10);
+  if(width>2048||height>2048||off<54||off>n||row*height>n-off)return false;
+ }else if(kind==4){
+  if(n<22||memcmp(p,"qoif",4)||(p[12]!=3&&p[12]!=4)||p[13]>1)return false;
+  width=galleryBE32(p+4);height=galleryBE32(p+8);
+  const uint8_t end[]={0,0,0,0,0,0,0,1};if(memcmp(p+n-8,end,8))return false;
+ }else return false;
+ return width&&height&&width<=2048&&height<=2048&&uint64_t(width)*height<=2097152ULL;
+}
+static void galleryRelease(){
+ galleryCanvas.deleteSprite();galleryReady=false;
+}
+static void galleryOpen(const String& path){
+ galleryRelease();galleryPath=path;galleryDirty=true;galleryStatus="";galleryEpoch=sdAdminEpoch;page=galleryPage;
+}
+static void galleryPrepare(){
+ if(!storageMounted||galleryEpoch!=sdAdminEpoch){galleryRelease();galleryDirty=false;galleryStatus="SD changed - reopen image";return;}
+ if(!galleryDirty)return;
+ galleryDirty=false;galleryRelease();galleryWidth=galleryHeight=galleryBytes=0;
+ unsigned kind=galleryFormat(galleryPath);
+ if(!kind||!sdPathValid(galleryPath)){galleryStatus="Unsupported image";return;}
+ File f=SD.open(galleryPath,FILE_READ);
+ if(!f||f.isDirectory()){f.close();galleryStatus="Image unavailable";return;}
+ size_t size=f.size();
+ if(!size||size>galleryMaxBytes){f.close();galleryStatus="Image size limit";return;}
+ uint8_t* data=static_cast<uint8_t*>(heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+ if(!data){f.close();galleryStatus="PSRAM unavailable";return;}
+ size_t read=0;
+ while(read<size){size_t want=min(size-read,size_t(4096));size_t got=f.read(data+read,want);if(got!=want)break;read+=got;delay(1);}
+ f.close();
+ galleryBytes=size;
+ if(read!=size||!galleryDimensions(data,size,kind,galleryWidth,galleryHeight)){free(data);galleryStatus="Invalid or unsupported image";return;}
+ float scale=min(float(galleryW)/galleryWidth,float(galleryH)/galleryHeight);scale=min(1.0f,scale);
+ int iw=max(1,int(galleryWidth*scale)),ih=max(1,int(galleryHeight*scale));
+ galleryCanvas.setColorDepth(16);galleryCanvas.setPsram(true);
+ if(!galleryCanvas.createSprite(galleryW,galleryH)){free(data);galleryStatus="Image buffer unavailable";return;}
+ galleryCanvas.fillSprite(TFT_WHITE);
+ int x=(galleryW-iw)/2,y=(galleryH-ih)/2;
+ bool ok=false;
+ if(kind==1)ok=galleryCanvas.drawJpg(data,size,x,y,iw,ih,0,0,scale,scale);
+ else if(kind==2)ok=galleryCanvas.drawPng(data,size,x,y,iw,ih,0,0,scale,scale);
+ else if(kind==3)ok=galleryCanvas.drawBmp(data,size,x,y,iw,ih,0,0,scale,scale);
+ else if(kind==4)ok=galleryCanvas.drawQoi(data,size,x,y,iw,ih,0,0,scale,scale);
+ free(data);
+ if(!ok){galleryRelease();galleryStatus="Decode failed";return;}
+ galleryReady=true;galleryStatus="OK";
+ Serial.printf("MP_GALLERY_RESULT=OK,%lu,%lu,%lu\n",(unsigned long)galleryWidth,(unsigned long)galleryHeight,(unsigned long)galleryBytes);
+}
+static Rect galleryHomeButton(){return {190,H-46,155,36};}
+static Rect galleryBack(){return {24,440,160,36};}
+static Rect galleryOpenButton(){return {470,420,210,36};}
+static void galleryScreen(){
+ textAt("GALLERY",24,82,3);
+ textAt(filesShort(galleryPath,95),230,88,1);
+ if(galleryReady)galleryCanvas.pushSprite(24,108);
+ else textAt(tr(galleryStatus.c_str()),24,190,3);
+ // bottom row is below the sprite.
+ button(galleryBack(),tr("BACK"));
+ if(galleryWidth&&galleryHeight)textAt(String(galleryWidth)+" x "+String(galleryHeight)+" | "+String(galleryBytes)+" B",230,453,2);
+}
+
 static void filesScreen(){
  if(faScreen())return;
  auto& d=M5.Display;
@@ -1099,7 +1214,8 @@ static void filesScreen(){
   textAt(name.substring(0,70),24,200,2);if(name.length()>70)textAt(name.substring(70),24,224,2);
   infoRow(260,tr("Type"),filesKind(filesSelected)+" / "+filesExt(filesSelected.name));
   infoRow(315,tr("Bytes"),String(filesSelected.bytes));
-  textAt(tr("Opening in viewer: planned"),44,380,2);
+  if(galleryFormat(filesSelected.name))button(galleryOpenButton(),tr("OPEN"));
+  else textAt(tr("Opening in viewer: planned"),44,380,2);
   if(faAllowed(sdJoin(filesPath,filesSelected.name)))button({240,420,210,36},tr("MANAGE"));
   button(filesDetailBack(),tr("BACK"));return;
  }
@@ -1126,7 +1242,7 @@ static void filesScreen(){
 }
 static bool filesTouch(int x,int y){
  if(faMode>=2)return faTouch(x,y);
- if(filesDetail){if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}if(Rect{240,420,210,36}.contains(x,y)&&faAllowed(sdJoin(filesPath,filesSelected.name))){faSource=sdJoin(filesPath,filesSelected.name);faFolder=false;faSize=filesSelected.bytes;filesDetail=false;faEpoch=sdAdminEpoch;faMode=2;return true;}return false;}
+ if(filesDetail){if(galleryFormat(filesSelected.name)&&galleryOpenButton().contains(x,y)){galleryOpen(sdJoin(filesPath,filesSelected.name));return true;}if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}if(Rect{240,420,210,36}.contains(x,y)&&faAllowed(sdJoin(filesPath,filesSelected.name))){faSource=sdJoin(filesPath,filesSelected.name);faFolder=false;faSize=filesSelected.bytes;filesDetail=false;faEpoch=sdAdminEpoch;faMode=2;return true;}return false;}
  if(!storageMounted)return false;
  if(faCanCreate()&&faNew().contains(x,y)){faBegin(1,"",true,0);return true;}
  if(faCanCreate()&&faManage().contains(x,y)){faMode=faMode==1?0:1;return true;}
@@ -1230,7 +1346,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.3.3 - UI preview");
+    infoRow(195,tr("Firmware"),"0.4.0 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1260,13 +1376,14 @@ static Rect focusRects[56];static int focusCount=0;
 static void collectFocus(){
  focusCount=0;auto add=[](Rect r){if(focusCount<56)focusRects[focusCount++]=r;};
  if(setupActive){add(homeRect());return;}
- if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());}
+ if(!page){for(unsigned i=0;i<8;i++)add(tileRect(i));add(filesHomeButton());add(galleryHomeButton());}
+ else if(page==galleryPage){add(galleryBack());}
  else if(page==filesPage){
   if(faMode==2){for(int i=0;i<4;i++)add(faMenuButton(i));}
   else if(faMode==3){for(int i=0;i<40;i++)add(faKey(i));for(int i=0;i<5;i++)add(faBottom(i));}
   else if(faMode==4){add(faMenuButton(0));add(faMenuButton(3));}
   else if(faMode==5)add(faMenuButton(0));
-  else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});}
+  else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});if(galleryFormat(filesSelected.name))add(galleryOpenButton());}
   else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(faCanCreate()){add(faNew());add(faManage());}if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
  }
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
@@ -1299,17 +1416,18 @@ void draw(){
   auto& d=M5.Display;
   W=d.width(); H=d.height();
   if(!setupActive&&page==filesPage){if(faMode<2)filesPrepare();else if(!storageMounted){filesReset();filesPrepare();}}
+  if(!setupActive&&page==galleryPage)galleryPrepare();else if(galleryReady)galleryRelease();
   d.startWrite();
   d.fillScreen(TFT_WHITE);
   uiLang=globalLang();drawHeader();
-  if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
+  if(setupActive)drawSetup();else if(page==0)drawHome();else if(page==filesPage)filesScreen();else if(page==galleryPage)galleryScreen();else{uiLang=moduleLang(page-1);drawDetail(page-1);}
   uiLang=globalLang();
   d.drawFastHLine(20,H-50,W-40,TFT_BLACK);
   if(setupActive)button(homeRect(),tr("CANCEL"));
   else if(page)button(homeRect(),tr("HOME"));
-  else button(filesHomeButton(),tr("FILES"));
+  else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");}
   if(!setupActive&&!(page==filesPage&&faMode>=2)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.3.3 | 180 deg":"v0.3.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.4.0 | 180 deg":"v0.4.0 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -1366,11 +1484,13 @@ static void activateAt(int x,int y){
  if(setupActive){if(homeRect().contains(x,y)&&!rebootAt)stopSetup();return;}
  if(page==filesPage&&faMode>=2){if(homeRect().contains(x,y)){filesReset();page=0;focus=-1;draw();}else if(faTouch(x,y)){focus=-1;draw();}return;}
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
- else if(refreshRect().contains(x,y)){if(page==filesPage)filesReset();draw();}
+ else if(refreshRect().contains(x,y)){if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
  else if(page==4&&radarTouch(x,y)){focus=-1;draw();}
+ else if(page==galleryPage&&galleryBack().contains(x,y)){page=filesPage;focus=-1;draw();}
+ else if(!page&&galleryHomeButton().contains(x,y)){page=filesPage;filesEnter();filesPath="/multipanel/images";focus=-1;draw();}
  else if(page==filesPage&&filesTouch(x,y)){focus=-1;draw();}
  else if(!page&&filesHomeButton().contains(x,y)){page=filesPage;filesEnter();focus=-1;draw();}
  else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(x,y)){page=i+1;focus=-1;draw();break;}}
@@ -1447,6 +1567,7 @@ void loop(){
   if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
   if(!setupActive&&page==filesPage&&faMode>=2&&(!storageMounted||faEpoch!=sdAdminEpoch)&&faMode!=5){filesReset();focus=-1;draw();}
+  if(!setupActive&&page==galleryPage&&galleryReady&&(!storageMounted||galleryEpoch!=sdAdminEpoch)){focus=-1;draw();}
   if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
   if(!rebootAt&&!sdUploadSeen&&!usbPutActive)panelClockPoll();
   delay(30);
