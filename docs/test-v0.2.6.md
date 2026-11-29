@@ -1,3 +1,7 @@
 # v0.2.6 hardware test — first cache write
 
 Owner report: MP_VERSION=0.2.6; SD mounted, READBACK_OK; NTP synchronized. NO_FRESH_DATA until elapsed 241 seconds, then SAVED_OK, slot A valid, sequence 1, saved 1 station, writes 1. Initial VFS missing-directory message preceded successful creation of /multipanel/aprs. cache-a.bin listed at 2844 bytes, SHA256 f4e38752bd9dfbe53bfb5129fc332f946f88068c511facccb5dad443e7e8d6d0. LIBRARY_VERIFIED=16/16; APRS_CACHE_WRITE_TEST_OK=1; LIBRARY_INTEGRITY_OK=1. First write accepted. Time to observed success includes incoming eligible data and rate-limited save attempts, not measured SD write duration. Second slot, restore after restart, expiry and fallback remain untested. Use short bounded read-only diagnostic for follow-up; do not wait several minutes in routine USB tests. No need to flash again for restore test.
+
+## Restore after reboot
+
+Owner report: CACHE_SD_STATUS=UNCHANGED, CACHE_SD_CLOCK_SYNC=1, CACHE_SD_SLOT_A=1, CACHE_SD_SLOT_B=0, CACHE_SD_SEQUENCE=1, CACHE_SD_SAVED=1, CACHE_SD_RESTORE_ELIGIBLE=1, CACHE_SD_RESTORED=1, CACHE_SD_EXPIRED_OR_INVALID=0, CACHE_SD_WRITES=0, DIAGNOSTICS_OK=1. Successful restore of the one saved eligible position without unnecessary rewriting. Baseline write and restore accepted. Alternating second slot, corrupt-slot fallback, stale/future data rejection and full UI/WWW regression have not yet been demonstrated on hardware. Proceed to FILES v0.3.0; keep existing storage and APRS functionality.
