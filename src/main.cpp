@@ -690,7 +690,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.1.1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1325,7 +1325,19 @@ static bool epubFileRead(void* ctx,uint32_t off,void* dest,size_t size){
 }
 static void* epubAlloc(size_t n){return heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);}
 static bool epubInflate(const uint8_t* in,size_t packed,uint8_t* out,size_t plain){
- return tinfl_decompress_mem_to_mem(out,plain,in,packed,TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF)==plain;
+ // The convenience ROM wrapper can place an ~11 KiB tinfl state on
+ // the Arduino loop stack. Allocate explicitly in PSRAM instead.
+ auto* state=static_cast<tinfl_decompressor*>(epubAlloc(sizeof(tinfl_decompressor)));
+ if(!state){Serial.println("MP_EPUB_INFLATE_ALLOC_ERROR");return false;}
+ memset(state,0,sizeof(*state));tinfl_init(state);
+ size_t consumed=packed,produced=plain;
+ Serial.printf("MP_EPUB_INFLATE_BEGIN=%lu,%lu,STATE=%lu,STACK=%lu\n",(unsigned long)packed,(unsigned long)plain,(unsigned long)sizeof(*state),(unsigned long)uxTaskGetStackHighWaterMark(nullptr));
+ Serial.flush();
+ tinfl_status status=tinfl_decompress(state,in,&consumed,out,out,&produced,TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+ free(state);
+ bool ok=status==TINFL_STATUS_DONE&&produced==plain&&consumed==packed;
+ Serial.printf("MP_EPUB_INFLATE_END=%d,STATUS=%d,IN=%lu,OUT=%lu\n",ok?1:0,int(status),(unsigned long)consumed,(unsigned long)produced);
+ return ok;
 }
 static uint32_t epubCRC(const uint8_t* p,size_t n){return uint32_t(mz_crc32(0,p,n));}
 static void epubYield(){delay(1);}
@@ -1391,7 +1403,9 @@ static void readerPrepare(){
  if(readerIsEpub(readerPath)){
   if(!n||n>mp_epub::ArchiveMax){f.close();readerStatus="EPUB archive limit";return;}
   const mp_epub::IO io{&f,epubFileRead,epubAlloc,free,epubInflate,epubCRC,epubYield};
+  Serial.printf("MP_EPUB_BEGIN=%lu,PSRAM_FREE=%lu,STACK=%lu\n",(unsigned long)n,(unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),(unsigned long)uxTaskGetStackHighWaterMark(nullptr));Serial.flush();
   auto result=mp_epub::read(io,n);f.close();
+  Serial.printf("MP_EPUB_PARSE_END=%d\n",result.data?1:0);
   if(!result.data){readerStatus=result.error;Serial.println("MP_EPUB_ERROR="+readerStatus);return;}
   readerData=result.data;n=got=result.length;Serial.printf("MP_EPUB_OPEN=OK,%u,%lu\n",result.chapters,(unsigned long)n);
  }else{
@@ -1772,7 +1786,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.1.1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1865,8 +1879,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),"GALLERY");button(readerHomeButton(),"READER");}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.1 | 180 deg":"v0.5.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.1.1 | 180 deg":"v0.5.1.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.1.1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -1949,6 +1963,7 @@ static void activateAt(int x,int y){
 void setup(){
   Serial.setRxBufferSize(4096);
   Serial.begin(115200);
+  Serial.printf("MP_BOOT_RESET_REASON=%d\n",int(esp_reset_reason()));
   auto cfg=M5.config();
   M5.begin(cfg);
   storageInit();
