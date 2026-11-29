@@ -1,0 +1,3 @@
+# v0.5.3.2 — hardware acceptance
+Owner confirms all 18/18 checks: readable bold portrait and landscape controls, no thin/jagged letters, centering, Polish glyphs, search keyboard, gallery controls, unchanged book fonts, localized web title/tab/navigation/storage/diagnostics/SYSTEM settings, English switch, preserved locale/bookmarks/position, reader/gallery functional and no observed hangs.
+Owner remarks: reader control labels slightly too heavy; fullscreen bookmark ribbon barely visible at right edge in both orientations. Follow-up v0.5.3.3 refines weight and moves/enlarges ribbon. No other issue reported.

@@ -18,6 +18,7 @@
 #include "reader_epub.h"
 #include "reader_touch.h"
 #include "reader_label.h"
+#include "reader_ui.h"
 #include "reader_tools.h"
 
 Preferences prefs;
@@ -693,7 +694,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.3.2");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.5.3.3");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -1523,7 +1524,7 @@ static ReaderLine readerLine(uint32_t start,uint32_t limit,int maxWidth){
 static int readerLineStep(){const int h=readerFont().height;return max(h,(h*readerLeads[readerPrefs.leading]+99)/100);}
 static int readerViewHeight(){return readerFull?H:H-216;}
 static int readerLineCount(){int h=readerViewHeight()-2*readerMargins[readerPrefs.margin]-(readerFull&&(readerPrefs.indicator||(readerFullProgress&&readerProgressMode!=3))?24:0);return max(1,(h-readerFont().height)/readerLineStep()+1);}
-static int readerLineWidth(){return W-2*readerMargins[readerPrefs.margin];}
+static int readerLineWidth(){return mp_reader_ui::textWidth(W,readerMargins[readerPrefs.margin],readerFull);}
 static int readerLinkAt(uint32_t offset){
  if(!readerNavigation)return -1;
  // Link records are emitted in text order (non-nested XHTML anchors).
@@ -1757,13 +1758,14 @@ static void readerTocLabel(const char* label,int x,int y,int width,int height,bo
  readerBitmapLabel(label,x,y,width,height,readerFonts[1*7+(small?0:1)],color,false);
 }
 static void readerButtonLabel(const char* label,Rect r){
- // True bold face, prefer largest font that fits the actual label and row.
- // The 16px fallback remains bold and is centered even for narrow keys.
+ // Reader uses a lighter pre-rasterized UI face; gallery retains accepted Bold.
+ // Choose largest fitting font, centered; never change book font preferences.
  int width=r.w-10,height=r.h-4;
  const auto* bytes=reinterpret_cast<const uint8_t*>(label);uint32_t len=strlen(label);
- const ReaderFont* selected=&readerButtonFonts[0];
+ const ReaderFont* choices=page==readerPage?readerMediumButtonFonts:readerButtonFonts;
+ const ReaderFont* selected=&choices[0];
  for(int i=2;i>=0;i--){
-  const ReaderFont& font=readerButtonFonts[i];if(font.height>height)continue;
+  const ReaderFont& font=choices[i];if(font.height>height)continue;
   auto advance=[&](uint32_t cp){return int(font.glyph[readerGlyphIndex(cp)].width);};
   auto fit=mp_reader_label::fit(bytes,len,width,advance);
   if(fit.end==len&&!fit.ellipsis){selected=&font;break;}
@@ -1909,7 +1911,7 @@ static bool readerPageMarked(){
 }
 static void readerMarkIcon(bool full){
  if(!readerPageMarked())return;
- int x=W-(full?8:20),y=full?0:77,w=full?7:12,h=full?24:18;
+ int x=full?mp_reader_ui::markX(W):W-20,y=full?mp_reader_ui::MarkTop:77,w=full?mp_reader_ui::MarkWidth:12,h=full?mp_reader_ui::MarkHeight:18;
  auto& d=M5.Display;d.fillRect(x,y,w,h,TFT_BLACK);
  d.fillTriangle(x,y+h-1,x+w-1,y+h-1,x+w/2,y+h-1-h/3,TFT_WHITE);
 }
@@ -2195,7 +2197,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.5.3.2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.5.3.3 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2299,8 +2301,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.3.2 | 180 deg":"v0.5.3.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.5.3.2",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.5.3.3 | 180 deg":"v0.5.3.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.5.3.3",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
