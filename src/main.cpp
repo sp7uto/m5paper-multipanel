@@ -9,6 +9,7 @@
 #include "aprs.h"
 #include "aprs_history.h"
 #include "storage.h"
+#include "aprs_cache.h"
 #include "multipanel_locale.h"
 
 Preferences prefs;
@@ -73,7 +74,7 @@ static void aprsDiagnostics(){
  String h="<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>APRS diagnostics</title><style>body{font:16px system-ui;max-width:740px;margin:24px auto;padding:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>APRS diagnostics / Diagnostyka</h1><p><a href='/'>SETUP</a> | <a href='/aprs'>Refresh / Odswiez</a></p><pre>";
  h+="APRS-IS="+String(aprsOnline.load()?"ONLINE":"OFFLINE")+"\nRX="+String(c.rx)+"\nPOS="+String(c.pos)+"\nOK="+String(c.ok)+"\nFIL="+String(c.fil)+"\nCACHE_FRESH="+String(freshCount)+"\nLOCAL="+String(localCount)+"\nWATCHED="+String(watchedCount);
  h+="\n\nAPI_STATUS="+String(aprsHistoryStatus.load())+"\nAPI_HTTP="+String(historyHttp.load())+"\nAPI_TRANSPORT="+String(historyTransport.load())+"\nAPI_ATTEMPTS="+String(historyAttempts.load())+"\nAPI_BYTES="+String(historyBytes.load())+"\nAPI_ROWS="+String(historyRows.load())+"\nAPI_AGE_REJECTED="+String(historyOldRows.load())+"\nAPI_POSITIONS="+String(aprsHistoryCount.load())+"\nAPI_ERROR="+esc(detail)+"\nUTC_EPOCH="+String((unsigned long)time(nullptr))+"\nFREE_HEAP="+String(ESP.getFreeHeap());
- h+="\nRADIUS_KM="+String(aprsRadius,0)+"\nALL_TYPES="+String(aprsAll?1:0)+"</pre></html>";
+ h+="\nRADIUS_KM="+String(aprsRadius,0)+"\nALL_TYPES="+String(aprsAll?1:0)+"\n\n"+esc(cacheDiagnostics())+"</pre></html>";
  server.sendHeader("Cache-Control","no-store");server.send(200,"text/html; charset=utf-8",h);
 }
 static void storageDiagnostics(){
@@ -416,7 +417,7 @@ static bool sdAdminCanonical(const String& path){
 }
 static bool sdAdminProtected(const String& path){
  String p=path;p.toLowerCase();
- return p=="/"||p=="/multipanel"||p=="/multipanel/storage-test.txt";
+ return p=="/"||p=="/multipanel"||p=="/multipanel/storage-test.txt"||p=="/multipanel/aprs"||p.startsWith("/multipanel/aprs/");
 }
 static bool sdAdminNewPath(const String& path){
  if(!sdPathValid(path)||path=="/"||sdAdminProtected(path))return false;
@@ -488,9 +489,9 @@ static void storageDelete(){
 static const char* sdLifecycle(bool mount){
  if(rebootAt||usbPutActive||sdUploadSeen)return "BUSY";
  if(mount){
-  if(!storageMounted)storageInit(false);
+  if(!storageMounted){storageInit(false);cacheMediaChanged();}
   if(!storageMounted){localeRedraw=true;return "MOUNT_FAILED";}
- }else if(!storageUnmount()){localeRedraw=true;return "UNMOUNT_FAILED";}
+ }else {bool ok=storageUnmount();cacheMediaChanged();if(!ok){localeRedraw=true;return "UNMOUNT_FAILED";}}
  localeRedraw=true;return nullptr;
 }
 static bool sdTempName(const String& n){
@@ -681,7 +682,9 @@ static void sdSerialPoll(){
     else if(usbPutActive)usbPutError("COMMAND_DURING_TRANSFER");
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.5");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.2.6");
+    else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
+    else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
    }
    len=0;overflow=false;continue;
@@ -894,7 +897,7 @@ static void radarScreen(){
  else textAt(String(aprsRadius,0)+" km | "+String(shownCount)+tr(" local | age <= 30 min"),35,125,2);
  AprsCounters counts=aprsCounters();
  textAt("RX "+String(counts.rx)+" POS "+String(counts.pos)+" OK "+String(counts.ok)+" FIL "+String(counts.fil),520,125,2);
- textAt("API "+String(aprsHistoryStatus.load())+" / "+String(aprsHistoryCount.load()),520,144,2);
+ textAt("API "+String(aprsHistoryStatus.load())+" / "+String(aprsHistoryCount.load())+" | SD "+String(cacheSaved),520,144,2);
  if(radarMode==0){
    const int cx=238,cy=317,rr=146;
    for(int r=rr/3;r<=rr;r+=rr/3)d.drawCircle(cx,cy,r,TFT_BLACK);
@@ -904,19 +907,19 @@ static void radarScreen(){
    for(int j=0;j<shownCount;j++){const auto& p=displayed[shownSlots[j]];float a=p.bearing*DEG_TO_RAD, r=rr*min(1.0f,p.km/aprsRadius);stationIcon(p,cx+int(r*sinf(a)),cy-int(r*cosf(a)));}
    textAt(tr("NEAREST STATIONS"),435,170,3);
    if(!shownCount)textAt(aprsOnline.load()?tr("No fresh local stations"):tr("Awaiting connection"),435,205,2);
-   for(int j=0;j<min(shownCount,6);j++){auto& p=displayed[shownSlots[j]];int y=199+j*43;stationIcon(p,447,y+10);textAt(String(p.call)+(p.history?" [H]":""),470,y,2);textAt(metric(p.km," km",1),670,y,2);textAt(metric(p.bearing," deg"),800,y,2);d.drawFastHLine(435,y+29,495,TFT_BLACK);}
+   for(int j=0;j<min(shownCount,6);j++){auto& p=displayed[shownSlots[j]];int y=199+j*43;stationIcon(p,447,y+10);textAt(String(p.call)+(p.restored?" [SD]":p.history?" [H]":""),470,y,2);textAt(metric(p.km," km",1),670,y,2);textAt(metric(p.bearing," deg"),800,y,2);d.drawFastHLine(435,y+29,495,TFT_BLACK);}
  }else if(radarMode==1){
    for(int i=0;i<3;i++){int y=161+i*100;auto& p=displayed[i];d.drawRoundRect(26,y,908,88,8,TFT_BLACK);textAt(aprsWatch[i].length()?aprsWatch[i]:tr("Not set"),48,y+12,3);
-     if(fresh(p)){if(p.history)textAt("[H]",310,y+15,2);stationIcon(p,355,y+24);textAt(stationKind(p),380,y+15,2);textAt(metric(p.km," km",1)+" / "+metric(p.bearing," deg"),550,y+15,2);textAt(String(tr("Speed "))+metric(p.speed," km/h",1)+tr("  Age ")+String(aprsAge(p)/60000)+" min",48,y+49,2);}
+     if(fresh(p)){if(p.restored||p.history)textAt(p.restored?"[SD]":"[H]",310,y+15,2);stationIcon(p,355,y+24);textAt(stationKind(p),380,y+15,2);textAt(metric(p.km," km",1)+" / "+metric(p.bearing," deg"),550,y+15,2);textAt(String(tr("Speed "))+metric(p.speed," km/h",1)+tr("  Age ")+String(aprsAge(p)/60000)+" min",48,y+49,2);}
      else textAt(tr("Waiting for fresh position"),48,y+49,2);
    }
  }else if(radarMode==2){
    if(!shownCount)textAt(tr("No fresh local stations"),35,180,3);
-   for(int j=0;j<6&&listStart+j<shownCount;j++){auto& p=displayed[shownSlots[listStart+j]];int y=161+j*52;stationIcon(p,45,y+14);textAt(String(p.call)+(p.history?" [H]":""),72,y+5,2);textAt(stationKind(p),310,y+10,2);textAt(metric(p.km," km",1),480,y+10,2);textAt(metric(p.bearing," deg"),630,y+10,2);textAt(metric(p.speed," km/h",1),770,y+10,2);d.drawFastHLine(24,y+43,910,TFT_BLACK);}
+   for(int j=0;j<6&&listStart+j<shownCount;j++){auto& p=displayed[shownSlots[listStart+j]];int y=161+j*52;stationIcon(p,45,y+14);textAt(String(p.call)+(p.restored?" [SD]":p.history?" [H]":""),72,y+5,2);textAt(stationKind(p),310,y+10,2);textAt(metric(p.km," km",1),480,y+10,2);textAt(metric(p.bearing," deg"),630,y+10,2);textAt(metric(p.speed," km/h",1),770,y+10,2);d.drawFastHLine(24,y+43,910,TFT_BLACK);}
  }else{
    AprsStation* p=nullptr;for(auto& q:displayed)if(fresh(q)&&!strcmp(q.call,selectedCall)){p=&q;break;}
    if(!p){textAt(tr("Position expired / no fresh data"),35,180,3);}
-   else {textAt(String(p->call)+(p->history?" [H]":""),35,162,4);textAt(stationKind(*p),390,174,2);infoRow(220,tr("Distance / bearing"),metric(p->km," km",1)+" / "+metric(p->bearing," deg"));infoRow(275,tr("Speed / course"),metric(p->speed," km/h",1)+" / "+metric(p->course," deg"));infoRow(330,tr("Altitude / age"),metric(p->altitude," m")+" / "+String(aprsAge(*p)/60000)+" min");infoRow(385,tr("Position"),String(p->lat,5)+", "+String(p->lon,5));}
+   else {textAt(String(p->call)+(p->restored?" [SD]":p->history?" [H]":""),35,162,4);textAt(stationKind(*p),390,174,2);infoRow(220,tr("Distance / bearing"),metric(p->km," km",1)+" / "+metric(p->bearing," deg"));infoRow(275,tr("Speed / course"),metric(p->speed," km/h",1)+" / "+metric(p->course," deg"));infoRow(330,tr("Altitude / age"),metric(p->altitude," m")+" / "+String(aprsAge(*p)/60000)+" min");infoRow(385,tr("Position"),String(p->lat,5)+", "+String(p->lon,5));}
  }
 }
 static bool radarTouch(int x,int y){
@@ -938,7 +941,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.2.5 - UI preview");
+    infoRow(195,tr("Firmware"),"0.2.6 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1008,7 +1011,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else textAt(tr("Tap a module"),20,H-34,2);
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.2.5 | 180 deg":"v0.2.5 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.2.6 | 180 deg":"v0.2.6 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -1124,6 +1127,7 @@ void loop(){
   M5.update();
   sdSerialPoll();
   if(usbPutActive){delay(1);return;}
+  if(!rebootAt&&!setupActive)cacheService();
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
   if(setupAP&&setupActive){sdHandleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
   else {

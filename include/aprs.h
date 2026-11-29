@@ -4,13 +4,16 @@
 #include <WiFi.h>
 #include <atomic>
 #include <math.h>
+#include <time.h>
 
 static String aprsCall, aprsWatch[3];
 static float aprsRadius=15, aprsLat=51.590748, aprsLon=18.736974;
 static bool aprsAll=false;
 static std::atomic<uint32_t> aprsRx(0),aprsPositions(0),aprsAccepted(0),aprsRejected(0),aprsRevision(0);
 static std::atomic<bool> aprsRefresh(false),aprsOnline(false),aprsPause(false);
-struct AprsStation {char call[16]={};float lat=0,lon=0,km=0,bearing=0,speed=NAN,course=NAN,altitude=NAN;uint32_t seen=0,ageOffset=0;bool history=false;char symbol=0,table=0;};
+static std::atomic<bool> aprsClockSynced(false);
+static uint32_t aprsUtc(){int64_t t=time(nullptr);return aprsClockSynced.load()&&t>=1700000000LL&&t<=2147483647LL?uint32_t(t):0;}
+struct AprsStation {char call[16]={};float lat=0,lon=0,km=0,bearing=0,speed=NAN,course=NAN,altitude=NAN;uint32_t seen=0,ageOffset=0,utc=0;bool history=false,restored=false;char symbol=0,table=0;};
 static AprsStation aprsStations[64];
 static std::atomic<uint32_t> aprsGeneration(1),aprsHistoryCount(0);
 static std::atomic<int> aprsHistoryStatus(0);
@@ -18,7 +21,11 @@ static std::atomic<uint32_t> historyAttempts(0),historyBytes(0),historyRows(0),h
 static std::atomic<int> historyHttp(0),historyTransport(0);
 static String historyError;
 static uint32_t aprsAge(const AprsStation& p){return millis()-p.seen+p.ageOffset;}
-static bool aprsFresh(const AprsStation& p){return p.call[0]&&aprsAge(p)<=1800000UL;}
+static bool aprsFresh(const AprsStation& p){
+ if(!p.call[0]||aprsAge(p)>1800000UL)return false;
+ if(p.restored){uint32_t now=aprsUtc();return now&&p.utc&&p.utc<=now&&now-p.utc<=1800;}
+ return true;
+}
 static portMUX_TYPE aprsMux=portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t aprsConfigLock=nullptr;
 static bool aprsValidCall(const String& s){
@@ -75,7 +82,8 @@ static void aprsStore(AprsStation p){
  }
  if(slot>=0){
   auto& q=aprsStations[slot];
-  if(p.history&&aprsFresh(q)&&(!q.history||aprsAge(q)<=aprsAge(p)))return;
+  if(p.restored&&aprsFresh(q)&&(!q.restored||aprsAge(q)<=aprsAge(p)))return;
+  if(p.history&&!p.restored&&aprsFresh(q)&&((!q.history&&!q.restored)||aprsAge(q)<=aprsAge(p)))return;
  }else slot=empty>=0?empty:oldest;
  if(slot<0)return;
  aprsStations[slot]=p;aprsRevision.fetch_add(1);
@@ -88,7 +96,7 @@ static void aprsPacket(const String& packet){
  String call=frame.substring(0,gt);if(!aprsValidCall(call))return;
  AprsStation p;if(!aprsDecode(frame.substring(colon+1),p))return;
  aprsPositions.fetch_add(1);
- call.toCharArray(p.call,sizeof(p.call));p.seen=millis();
+ call.toCharArray(p.call,sizeof(p.call));p.seen=millis();p.utc=aprsUtc();
  if(aprsWatchIndex(p.call)>=0||aprsEligible(p))aprsAccepted.fetch_add(1);else aprsRejected.fetch_add(1);
  aprsStore(p);
 }
@@ -122,7 +130,7 @@ static void aprsWorker(void*){
    aprsOnline=false;if(last&&millis()-last<15000){vTaskDelay(pdMS_TO_TICKS(500));continue;}last=millis();
    if(client.connect("euro.aprs2.net",14580,4000)){
     xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
-    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.2.4 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
+    String login="user "+aprsCall+" pass -1 vers MultiPanel 0.2.6 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
     String buddies;for(int i=0;i<3;i++)if(aprsWatch[i].length())buddies+="/"+aprsWatch[i];
     if(buddies.length())login+=" b"+buddies;
     xSemaphoreGive(aprsConfigLock);

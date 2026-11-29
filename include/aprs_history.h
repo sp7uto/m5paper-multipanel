@@ -3,6 +3,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <time.h>
+#include <esp_sntp.h>
 #include "aprs.h"
 
 #include "generated_aprs_roots.h"
@@ -44,7 +45,7 @@ static bool historyRow(JsonObjectConst row,const String& exact){
  if(stamp<=0||stamp>now||now-stamp>1800){historyOldRows.fetch_add(1);return false;}
  AprsStation p;p.lat=row["latitude"].as<float>();p.lon=row["longitude"].as<float>();
  if(!aprsGeo(p))return false;
- strlcpy(p.call,call,sizeof(p.call));p.history=true;p.seen=millis();p.ageOffset=uint32_t(now-stamp)*1000;
+ strlcpy(p.call,call,sizeof(p.call));p.history=true;p.seen=millis();p.ageOffset=uint32_t(now-stamp)*1000;p.utc=uint32_t(stamp);
  // API classification, not guessed symbol from SSID. Unknown stays unknown.
  String type=row["stationType"]|"";type.toLowerCase();
  if(type=="mobile"||type=="vehicle"||type=="car")p.symbol='>';
@@ -102,13 +103,14 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  for(int i=0;i<3;i++)if(watch[i].length())for(JsonObjectConst row:doc["data"]["w"+String(i)].as<JsonArrayConst>()){historyRows.fetch_add(1);if(historyRow(row,watch[i]))count++;}
  aprsHistoryCount=count;xSemaphoreGive(aprsConfigLock);return doc["errors"].is<JsonArrayConst>()?206:200;
 }
+static void aprsTimeSynced(struct timeval*){aprsClockSynced=true;}
 static void aprsHistoryWorker(void*){
  uint32_t last=0,done=0;bool online=false,clockStarted=false;
  for(;;){
   bool connected=WiFi.status()==WL_CONNECTED&&!aprsPause.load();
   if(!connected){online=false;clockStarted=false;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
-  if(!clockStarted){configTime(0,0,"pool.ntp.org","time.cloudflare.com");clockStarted=true;}
-  if(time(nullptr)<1700000000){aprsHistoryStatus=-6;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
+  if(!clockStarted){sntp_set_time_sync_notification_cb(aprsTimeSynced);configTime(0,0,"pool.ntp.org","time.cloudflare.com");clockStarted=true;}
+  if(!aprsUtc()){aprsHistoryStatus=-6;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
   uint32_t gen=aprsGeneration.load(),now=millis();
   if((!online||gen!=done||now-last>=300000UL)&&(!last||now-last>=15000UL)){
    float lat,lon,rad;String watch[3];bool enabled;
