@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <new>
 namespace mp_epub {
 static constexpr uint32_t ArchiveMax=16*1024*1024, EntryMax=512*1024, TextMax=2*1024*1024, DirectoryMax=512*1024;
 static constexpr unsigned EntryCountMax=1024, SpineMax=256;
@@ -163,8 +164,96 @@ struct XML{
   e.kind=Event::Done;return e;
  }
 };
-struct Item{std::string id,path,media;};
-struct Result{uint8_t* data=nullptr;uint32_t length=0;unsigned chapters=0;const char* error="EPUB invalid archive";};
+
+// Fixed-size PSRAM metadata. Exact path + fragment keys, not hashes.
+// On optional navigation limits, keep readable text and report truncation.
+static constexpr unsigned NavMax=256, AnchorMax=1024, LinkMax=1024;
+struct Anchor {char key[370];uint32_t offset;};
+struct Link {char key[370];uint32_t begin,end,target;};
+struct Toc {char label[128];uint32_t offset;uint8_t depth;};
+struct Navigation {
+ unsigned anchors,links,toc,chapters;bool truncated;
+ Anchor anchor[AnchorMax];Link link[LinkMax];Toc entry[NavMax],chapter[SpineMax];
+};
+static inline bool targetKey(const std::string& base,const std::string& href,std::string& key){
+ if(href.empty())return false;auto hash=href.find('#');std::string path=hash==0?base:"";
+ if(hash!=0&&!resolve(base,href,path))return false;
+ std::string frag;
+ if(hash!=std::string::npos)for(size_t i=hash+1;i<href.size();i++){
+  char c=href[i];if(c=='%'){if(i+2>=href.size())return false;int a=hex(href[++i]),b=hex(href[++i]);if(a<0||b<0)return false;c=char(a*16+b);}
+  if((unsigned char)c<32||c=='#'||c==127)return false;frag+=c;if(frag.size()>128)return false;
+ }
+ key=path+"#"+frag;return key.size()<370;
+}
+static inline void navAnchor(Navigation& n,const std::string& path,const std::string& id,uint32_t offset){
+ if(id.size()>128||id.find('#')!=std::string::npos){n.truncated=true;return;}
+ auto key=path+"#"+id;if(key.size()>=370){n.truncated=true;return;}
+ for(unsigned i=0;i<n.anchors;i++)if(key==n.anchor[i].key)return;
+ if(n.anchors>=AnchorMax){n.truncated=true;return;}
+ auto& a=n.anchor[n.anchors++];memcpy(a.key,key.c_str(),key.size()+1);a.offset=offset;
+}
+static inline bool navLookup(const Navigation& n,const std::string& key,uint32_t& offset){
+ for(unsigned i=0;i<n.anchors;i++)if(key==n.anchor[i].key){offset=n.anchor[i].offset;return true;}return false;
+}
+static inline void navLabel(char* dest,const std::string& label){
+ size_t k=std::min(size_t(127),label.size());while(k<label.size()&&k&&(uint8_t(label[k])&0xc0)==0x80)k--;
+ memcpy(dest,label.data(),k);dest[k]=0;
+}
+static inline void navText(std::string& label,const Event& e){
+ for(size_t i=0;i<e.len&&label.size()<120;i++){
+  char c=e.text[i];if(ws(c)){if(!label.empty()&&label.back()!=' ')label+=' ';continue;}
+  if(c=='&'&&!e.cdata){size_t j=i+1;while(j<e.len&&e.text[j]!=';'&&j-i<25)j++;std::string value;
+   if(j<e.len&&e.text[j]==';'&&entity(e.text+i+1,j-i-1,value)){label+=value;i=j;continue;}}
+  label+=c;
+ }
+ if(label.size()>=120){size_t k=label.size()-1;while(k&&(uint8_t(label[k])&0xc0)==0x80)k--;uint8_t c=label[k];size_t need=c<128?1:c<224?2:c<240?3:4;if(label.size()-k<need)label.resize(k);}
+}
+static inline void navToc(Navigation& n,const std::string& base,const std::string& href,const std::string& label,unsigned depth){
+ std::string key;uint32_t offset;
+ if(!targetKey(base,href,key)||!navLookup(n,key,offset))return;
+ if(n.toc>=NavMax){n.truncated=true;return;}
+ auto& t=n.entry[n.toc++];t.offset=offset;t.depth=std::min(depth,8u);navLabel(t.label,label.empty()?href:label);
+}
+static inline bool hasToken(const std::string& list,const std::string& token){
+ size_t i=0;while(i<list.size()){while(i<list.size()&&ws(list[i]))i++;size_t j=i;while(j<list.size()&&!ws(list[j]))j++;if(list.compare(i,j-i,token)==0)return true;i=j;}return false;
+}
+// NAV: collect only epub:type=toc (or role=doc-toc); NCX: collect
+// navPoint in preorder by emitting each parent before its children.
+static inline bool readToc(const Buffer& b,const std::string& path,Navigation& n,bool ncx,const IO& io){
+ XML x(b);unsigned depth=0,active=0,level=0,linkDepth=0,events=0;
+ std::string href,label;
+ struct Point{std::string href,label;unsigned depth;bool emitted;};
+ std::vector<Point> points;unsigned labelDepth=0;
+ auto emit=[&](){if(!points.empty()&&!points.back().emitted){auto& q=points.back();navToc(n,path,q.href,q.label,q.depth);q.emitted=true;}};
+ while(true){
+  auto e=x.next();if(e.kind==Event::Error)return false;if(e.kind==Event::Done)return depth==0&&!active;
+  if(++events%64==0)io.yield();
+  if(e.kind==Event::Text){if((!ncx&&linkDepth)||(ncx&&labelDepth&&!points.empty())){if(ncx)navText(points.back().label,e);else navText(label,e);}continue;}
+  if(e.kind==Event::Start){
+   unsigned d=depth+1;if(d>64)return false;
+   if(!ncx){
+    if(e.name=="nav"&&!active&&!e.self&&(hasToken(e.get("epub:type"),"toc")||hasToken(e.get("role"),"doc-toc")))active=d;
+    if(active&&e.name=="ol"&&!e.self)level++;
+    if(active&&e.name=="a"&&!e.self){href=e.get("href");label.clear();linkDepth=d;}
+   }else{
+    if(e.name=="navmap"&&!e.self)active=d;
+    if(active&&e.name=="navpoint"&&!e.self){emit();if(points.size()>=16)return false;points.push_back({{}, {},unsigned(points.size()),false});}
+    if(active&&!points.empty()&&e.name=="content")points.back().href=e.get("src");
+    if(active&&!points.empty()&&e.name=="navlabel"&&!e.self)labelDepth=d;
+   }
+   if(!e.self)depth=d;
+  }else{
+   if(!depth)return false;
+   if(!ncx){if(linkDepth==depth&&e.name=="a"){navToc(n,path,href,label,level?level-1:0);linkDepth=0;}if(active&&e.name=="ol"&&level)level--;}
+   else{if(labelDepth==depth)labelDepth=0;if(active&&e.name=="navpoint"){if(points.empty())return false;emit();points.pop_back();}}
+   if(active==depth){active=0;level=0;}
+   depth--;
+  }
+ }
+}
+
+struct Item{std::string id,path,media,properties;};
+struct Result{uint8_t* data=nullptr;uint32_t length=0;unsigned chapters=0;Navigation* navigation=nullptr;const char* error="EPUB invalid archive";};
 struct Writer{
  Buffer& out;size_t used=0;bool pending=false;
  explicit Writer(Buffer& b):out(b){}
@@ -180,7 +269,8 @@ struct Writer{
  }
 };
 static inline unsigned block(const std::string& n){return n=="p"||n=="div"||n=="section"||n=="article"||n=="blockquote"||n=="h1"||n=="h2"||n=="h3"||n=="h4"||n=="h5"||n=="h6"?2:n=="br"||n=="li"||n=="tr"||n=="hr"||n=="pre"?1:0;}
-static inline bool chapter(const Buffer& b,Writer& w,const IO& io){
+static inline bool chapter(const Buffer& b,Writer& w,const IO& io,Navigation& nav,const std::string& path){
+ unsigned linkDepth=0;uint32_t linkBegin=0;std::string linkKey;
  XML xml(b);std::vector<std::string> stack;bool body=false,seen=false;unsigned ignored=0;uint32_t events=0;
  while(true){
   Event e=xml.next();if(e.kind==Event::Error)return false;if(e.kind==Event::Done)return seen&&stack.empty()&&!body;
@@ -189,9 +279,17 @@ static inline bool chapter(const Buffer& b,Writer& w,const IO& io){
   if(e.kind==Event::Start){
    if(e.name=="body"){if(body||seen||e.self)return false;body=seen=true;}
    if(body&&!ignored&&block(e.name)&&!w.br(block(e.name)))return false;
+   if(body&&!ignored){
+    auto id=e.get("id");if(id.empty())id=e.get("xml:id");if(!id.empty())navAnchor(nav,path,id,w.used);
+    if(e.name=="a"&&!e.self&&!linkDepth){auto href=e.get("href");if(targetKey(path,href,linkKey)){linkDepth=stack.size()+1;linkBegin=w.used;}}
+   }
    if(!e.self){if(stack.size()>=64)return false;stack.push_back(e.name);if(body&&(e.name=="script"||e.name=="style"||e.name=="svg"||e.name=="math"||e.name=="audio"||e.name=="video"))ignored++;}
   }else{
    if(stack.empty()||stack.back()!=e.name)return false;
+   if(linkDepth==stack.size()&&e.name=="a"){
+    if(w.used>linkBegin){if(nav.links<LinkMax){auto& l=nav.link[nav.links++];memcpy(l.key,linkKey.c_str(),linkKey.size()+1);l.begin=linkBegin;l.end=w.used;l.target=UINT32_MAX;}else nav.truncated=true;}
+    linkDepth=0;
+   }
    if(body&&(e.name=="script"||e.name=="style"||e.name=="svg"||e.name=="math"||e.name=="audio"||e.name=="video")){if(!ignored)return false;ignored--;}
    if(body&&!ignored&&block(e.name)&&!w.br(block(e.name)))return false;
    if(e.name=="body"){if(!body||ignored)return false;body=false;}
@@ -209,17 +307,17 @@ static inline Result read(const IO& io,uint32_t size){
  {XML x(xml);while(true){auto e=x.next();if(e.kind==Event::Error){r.error="EPUB invalid container";return r;}if(e.kind==Event::Done)break;
   if(e.kind==Event::Start&&e.name=="rootfile"&&opf.empty())opf=e.get("full-path");}}
  if(!validName(opf)||!zip.extract(opf,xml)){r.error="EPUB invalid package";return r;}
- std::vector<Item> items;std::vector<std::string> spine;bool manifest=false,inSpine=false;
+ std::vector<Item> items;std::vector<std::string> spine;bool manifest=false,inSpine=false;std::string ncxId;
  {XML x(xml);while(true){auto e=x.next();if(e.kind==Event::Error){r.error="EPUB invalid package";return r;}if(e.kind==Event::Done)break;
   if(e.kind==Event::Start){
    if(e.name=="manifest"&&!e.self)manifest=true;
-   else if(e.name=="spine"&&!e.self)inSpine=true;
+   else if(e.name=="spine"&&!e.self){inSpine=true;ncxId=e.get("toc");}
    else if(manifest&&e.name=="item"){
     if(items.size()>=SpineMax){r.error="EPUB manifest limit";return r;}
-    Item item;item.id=e.get("id");item.media=e.get("media-type");auto href=e.get("href");
+    Item item;item.id=e.get("id");item.media=e.get("media-type");item.properties=e.get("properties");auto href=e.get("href");
     if(item.id.empty()||item.id.size()>128||item.media.size()>128){r.error="EPUB invalid manifest";return r;}
     for(const auto& i:items)if(i.id==item.id){r.error="EPUB duplicate item";return r;}
-    if(item.media=="application/xhtml+xml"&&!resolve(opf,href,item.path)){r.error="EPUB invalid chapter path";return r;}
+    if((item.media=="application/xhtml+xml"||item.media=="application/x-dtbncx+xml")&&!resolve(opf,href,item.path)){r.error="EPUB invalid chapter path";return r;}
     items.push_back(std::move(item));
    }else if(inSpine&&e.name=="itemref"&&e.get("linear")!="no"){
     auto id=e.get("idref");if(id.empty()||id.size()>128||spine.size()>=SpineMax){r.error="EPUB spine limit";return r;}spine.push_back(std::move(id));
@@ -227,16 +325,34 @@ static inline Result read(const IO& io,uint32_t size){
   }else if(e.kind==Event::End){if(e.name=="manifest")manifest=false;if(e.name=="spine")inSpine=false;}
  }}
  if(spine.empty()){r.error="EPUB empty spine";return r;}
+ Buffer metadata(io);if(!metadata.make(sizeof(Navigation))){r.error="PSRAM unavailable";return r;}auto& nav=*new(metadata.p) Navigation{};
  Buffer text(io);if(!text.make(TextMax)){r.error="PSRAM unavailable";return r;}Writer writer{text};
  for(const auto& id:spine){
   const Item* item=nullptr;for(const auto& i:items)if(i.id==id){item=&i;break;}
   if(!item||item->media!="application/xhtml+xml"||item->path.empty()){r.error="EPUB unsupported spine item";return r;}
   if(!zip.extract(item->path,xml)){r.error="EPUB chapter read or CRC error";return r;}
-  if(!writer.br(2)||!chapter(xml,writer,io)){r.error="EPUB XHTML or text limit";return r;}
+  if(!writer.br(2)){r.error="EPUB XHTML or text limit";return r;}
+  uint32_t start=writer.used;navAnchor(nav,item->path,"",start);
+  if(!chapter(xml,writer,io,nav,item->path)){r.error="EPUB XHTML or text limit";return r;}
+  if(writer.used>start&&nav.chapters<SpineMax){
+   auto& c=nav.chapter[nav.chapters++];c.offset=start;c.depth=0;
+   size_t i=start;while(i<writer.used&&ws(char(text.p[i])))i++;size_t j=i;while(j<writer.used&&text.p[j]!='\n'&&j-i<120)j++;while(j<writer.used&&(text.p[j]&0xc0)==0x80)j++;
+   navLabel(c.label,std::string((char*)text.p+i,j-i));
+  }
   r.chapters++;io.yield();
  }
  while(writer.used&&ws(char(text.p[writer.used-1])))writer.used--;
  if(!writer.used){r.error="EPUB empty text";return r;}
- r.length=writer.used;r.data=text.take();r.error=nullptr;return r;
+ r.length=writer.used;
+ for(unsigned i=0;i<nav.links;i++){auto& l=nav.link[i];uint32_t target;if(navLookup(nav,l.key,target)&&target<r.length&&l.begin<r.length)l.target=target;}
+ for(const auto& item:items)if(hasToken(item.properties,"nav")&&item.media=="application/xhtml+xml"){
+  if(!zip.extract(item.path,xml)||!readToc(xml,item.path,nav,false,io))nav.toc=0;break;
+ }
+ if(!nav.toc)for(const auto& item:items)if(item.media=="application/x-dtbncx+xml"&&(ncxId.empty()||item.id==ncxId)){
+  if(!zip.extract(item.path,xml)||!readToc(xml,item.path,nav,true,io))nav.toc=0;break;
+ }
+ if(!nav.toc)for(unsigned i=0;i<nav.chapters&&i<NavMax;i++)nav.entry[nav.toc++]=nav.chapter[i];
+ unsigned validToc=0;for(unsigned i=0;i<nav.toc;i++)if(nav.entry[i].offset<r.length)nav.entry[validToc++]=nav.entry[i];nav.toc=validToc;
+ r.navigation=reinterpret_cast<Navigation*>(metadata.take());r.data=text.take();r.error=nullptr;return r;
 }
 } // namespace mp_epub

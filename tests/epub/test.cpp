@@ -13,8 +13,17 @@ int main(){
  for(auto name:{"ok","drm","bad-path","bad-xhtml","oversize","bad-crc","truncated"}){
   std::ifstream f(std::string("epub-fixtures/")+name+".epub",std::ios::binary);assert(f);
   Bytes b((std::istreambuf_iterator<char>(f)),{});mp_epub::IO io{&b,rd,malloc,free,inflateRaw,crc,yieldNow};auto r=mp_epub::read(io,b.size());
-  if(std::string(name)=="ok"){assert(r.data&&r.chapters==2);std::string text((char*)r.data,r.length);assert(text=="Pierwszy\n\nZażółć gęślą jaźń & Łódź.\n\nA\nB\n\nDrugi\n\nKoniec.");free(r.data);}
+  if(std::string(name)=="ok"){assert(r.data&&r.chapters==2);std::string text((char*)r.data,r.length);assert(text=="Pierwszy\n\nZażółć gęślą jaźń & Łódź.\n\nA\nB\n\nDrugi\n\nKoniec.");assert(r.navigation&&r.navigation->chapters==2&&r.navigation->toc==2);free(r.navigation);free(r.data);}
   else assert(!r.data&&r.error);
   printf("EPUB_TEST_%s=OK\n",name);
+ }
+ for(auto name:{"nav","ncx"}){
+  std::ifstream f(std::string("epub-fixtures/")+name+".epub",std::ios::binary);assert(f);
+  Bytes b((std::istreambuf_iterator<char>(f)),{});mp_epub::IO io{&b,rd,malloc,free,inflateRaw,crc,yieldNow};auto r=mp_epub::read(io,b.size());
+  assert(r.data&&r.navigation);auto& n=*r.navigation;std::string text((char*)r.data,r.length);
+  assert(n.toc==3&&n.entry[1].depth==1&&n.entry[0].depth==0&&n.entry[2].depth==0);
+  assert(text.substr(n.entry[1].offset,6)=="Sekcja"&&text.substr(n.entry[2].offset,7)=="Przypis");
+  assert(n.links==3&&n.link[0].target==n.entry[2].offset&&n.link[1].target==n.entry[0].offset&&n.link[2].target==n.entry[1].offset);
+  free(r.navigation);free(r.data);printf("EPUB_NAV_%s=OK\n",name);
  }
 }
