@@ -6,7 +6,7 @@
 #include <esp_system.h>
 #include <stdlib.h>
 #include "aprs.h"
-#include "locale.h"
+#include "multipanel_locale.h"
 
 Preferences prefs;
 WebServer server(80);
