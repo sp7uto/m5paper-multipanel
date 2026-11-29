@@ -10,6 +10,8 @@ String ssid, password;
 bool connected = false;
 bool serverStarted = false;
 unsigned page = 0;
+uint8_t rotation = 3;
+bool rotationSaved = true;
 int W, H;
 struct Tile { const char* title; const char* subtitle; };
 const Tile tiles[] = {
@@ -24,6 +26,7 @@ Rect tileRect(unsigned i) {
   return {left+int(i%4)*(w+gap),top+int(i/4)*(h+gap),w,h};
 }
 Rect homeRect(){return {20,H-46,160,36};}
+Rect rotateRect(){return {W/2+130,H-46,145,36};}
 Rect refreshRect(){return {W-180,H-46,160,36};}
 void textAt(const String& s,int x,int y,int size,uint16_t color=TFT_BLACK,uint16_t bg=TFT_WHITE){
   auto& d=M5.Display;
@@ -86,7 +89,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,"Firmware","0.1.1 - UI preview");
+    infoRow(195,"Firmware","0.1.2 - UI preview");
     infoRow(250,"Device","M5Paper v1.1");
     infoRow(305,"Uptime",String(millis()/1000)+" s");
     infoRow(360,"Free heap",String(ESP.getFreeHeap()/1024)+" KiB");
@@ -117,23 +120,39 @@ void draw(){
   d.drawFastHLine(20,H-50,W-40,TFT_BLACK);
   if(page)button(homeRect(),"HOME");
   else textAt("Tap a module",20,H-34,2);
+  button(rotateRect(),"ROTATE");
   button(refreshRect(),"REFRESH");
-  textAt("v0.1.1 | experimental",W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.1.2 | 180 deg":"v0.1.2 | 0 deg") : "Rotation not saved",W/2-125,H-34,2);
   d.endWrite();
+}
+void rotatePanel(){
+  rotation = rotation == 3 ? 1 : 3;
+  M5.Display.setRotation(rotation);
+  rotationSaved = false;
+  if(prefs.begin("multipanel",false)){
+    rotationSaved = prefs.putUChar("rotation",rotation)==1;
+    prefs.end();
+  }
+  page=0;
+  draw();
+  Serial.printf("ROTATION=%u SAVED=%d\n",rotation,rotationSaved);
 }
 void setup(){
   Serial.begin(115200);
   auto cfg=M5.config();
   M5.begin(cfg);
-  M5.Display.setRotation(1);
   M5.Display.setEpdMode(epd_mode_t::epd_quality);
-  prefs.begin("multipanel",true);
-  ssid=prefs.getString("ssid",""); password=prefs.getString("password","");
-  prefs.end();
+  if(prefs.begin("multipanel",true)){
+    ssid=prefs.getString("ssid",""); password=prefs.getString("password","");
+    rotation=prefs.getUChar("rotation",3);
+    prefs.end();
+  }
+  if(rotation!=1 && rotation!=3)rotation=3;
+  M5.Display.setRotation(rotation);
   WiFi.mode(WIFI_STA);
   if(ssid.length())WiFi.begin(ssid.c_str(),password.c_str());
   connected=WiFi.status()==WL_CONNECTED;
-  server.on("/",HTTP_GET,[](){server.send(200,"text/plain","M5Paper MultiPanel - UI preview 0.1.1");});
+  server.on("/",HTTP_GET,[](){server.send(200,"text/plain","M5Paper MultiPanel - UI preview 0.1.2");});
   draw();
   Serial.printf("MULTIPANEL_UI_READY width=%d height=%d\n",W,H);
 }
@@ -144,7 +163,8 @@ void loop(){
   if(connected){if(!serverStarted){server.begin();serverStarted=true;}server.handleClient();}
   auto t=M5.Touch.getDetail();
   if(t.wasPressed()){
-    if(refreshRect().contains(t.x,t.y))draw();
+    if(rotateRect().contains(t.x,t.y))rotatePanel();
+    else if(refreshRect().contains(t.x,t.y))draw();
     else if(page&&homeRect().contains(t.x,t.y)){page=0;draw();}
     else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(t.x,t.y)){page=i+1;draw();break;}}
   }
