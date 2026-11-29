@@ -8,6 +8,7 @@
 #include <mbedtls/sha256.h>
 #include "aprs.h"
 #include "aprs_history.h"
+#include "panel_clock.h"
 #include "storage.h"
 #include "aprs_cache.h"
 #include "multipanel_locale.h"
@@ -682,7 +683,8 @@ static void sdSerialPoll(){
     else if(usbPutActive)usbPutError("COMMAND_DURING_TRANSFER");
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.1");
+    else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.2");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -830,11 +832,32 @@ String battery(){
   int b=M5.Power.getBatteryLevel();
   return b>=0 && b<=100 ? String(b)+"%" : "N/A";
 }
+static String panelClockShown;
+static uint32_t panelClockLastPoll=0;
+static void drawClockField(const String& label){
+ auto& d=M5.Display;
+ // Landscape: center 320px field, separate from title and network status.
+ d.fillRect(W/2-160,12,320,48,TFT_BLACK);
+ textAt(label,W/2-144,24,3,TFT_WHITE,TFT_BLACK);
+ panelClockShown=label;
+}
+static void panelClockPoll(){
+ uint32_t now=millis();
+ if(now-panelClockLastPoll<1000UL)return;
+ panelClockLastPoll=now;
+ String label=panelClockLabel();
+ if(label==panelClockShown)return;
+ auto& d=M5.Display;
+ d.startWrite();
+ drawClockField(label);
+ d.endWrite();
+}
 void drawHeader(){
   auto& d=M5.Display;
   d.fillRect(0,0,W,72,TFT_BLACK);
   textAt("MULTIPANEL",20,15,4,TFT_WHITE,TFT_BLACK);
   textAt("M5Paper | SP7UTO",22,49,2,TFT_WHITE,TFT_BLACK);
+  drawClockField(panelClockLabel());
   textAt(connected?tr("Wi-Fi: ONLINE"):tr("Wi-Fi: OFFLINE"),W-280,14,2,TFT_WHITE,TFT_BLACK);
   textAt(String(tr("BAT "))+battery(),W-280,42,2,TFT_WHITE,TFT_BLACK);
 }
@@ -1101,7 +1124,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.3.1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.3.2 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1176,7 +1199,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else button(filesHomeButton(),tr("FILES"));
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.3.1 | 180 deg":"v0.3.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.3.2 | 180 deg":"v0.3.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
@@ -1313,5 +1336,6 @@ void loop(){
   if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
   if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
+  if(!rebootAt&&!sdUploadSeen&&!usbPutActive)panelClockPoll();
   delay(30);
 }
