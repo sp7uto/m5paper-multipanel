@@ -97,6 +97,8 @@ static const char* tr(const char* key){
   {"Login","Uzytkownik"},
   {"HOME closes this screen only","HOME zamyka tylko ten ekran"},
   {"FILES","PLIKI"},
+  {"FOLDERS","KATALOGI"},
+  {"TOTAL","RAZEM"},
   {"FILE INFO","INFORMACJE O PLIKU"},
   {"Type","Typ"},
   {"Bytes","Bajty"},

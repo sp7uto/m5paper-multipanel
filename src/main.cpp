@@ -682,7 +682,7 @@ static void sdSerialPoll(){
     else if(usbPutActive)usbPutError("COMMAND_DURING_TRANSFER");
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.0");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.3.1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -866,6 +866,9 @@ struct FilesEntry {String name;uint32_t bytes=0;bool folder=false;};
 static FilesEntry filesEntries[filesRows+1],filesAnchor,filesSelected;
 static String filesPath="/multipanel",filesStatus;
 static unsigned filesCount=0,filesSort=0;
+static unsigned filesTotalFiles=0,filesTotalDirs=0;
+static uint64_t filesTotalBytes=0;
+static bool filesStatsPartial=false;
 static bool filesDirty=true,filesMounted=false,filesMore=false,filesPrev=false,filesDetail=false,filesLimited=false;
 static int filesDirection=0;
 static String filesExt(const String& name){
@@ -897,6 +900,7 @@ static void filesPrepare(){
  if(filesMounted!=storageMounted){filesMounted=storageMounted;filesReset();}
  if(!filesDirty)return;
  filesDirty=false;filesCount=0;filesLimited=false;filesMore=false;filesPrev=false;filesStatus="";
+ filesTotalFiles=0;filesTotalDirs=0;filesTotalBytes=0;filesStatsPartial=false;
  if(!storageMounted){filesStatus="SD not mounted";filesDetail=false;return;}
  File dir=SD.open(filesPath,FILE_READ);
  if(!dir||!dir.isDirectory()){
@@ -907,9 +911,12 @@ static void filesPrepare(){
  unsigned scanned=0,n=0;bool before=false,after=false;
  while(true){
   File f=dir.openNextFile();if(!f)break;
-  if(scanned++>=filesScanMax){f.close();filesLimited=true;break;}
+  if(scanned++>=filesScanMax){f.close();filesLimited=true;filesStatsPartial=true;break;}
   FilesEntry e;e.name=f.name();int slash=e.name.lastIndexOf('/');if(slash>=0)e.name=e.name.substring(slash+1);
-  e.folder=f.isDirectory();e.bytes=f.size();f.close();
+  e.folder=f.isDirectory();e.bytes=f.size();
+  // Count before filtering names or selecting the current sorted window.
+  if(e.folder)filesTotalDirs++;else{filesTotalFiles++;filesTotalBytes+=uint64_t(f.size());}
+  f.close();
   if(!sdPathValid(sdJoin(filesPath,e.name))){filesLimited=true;continue;}
   if(filesDirection){
    int c=filesCompare(e,filesAnchor);
@@ -949,8 +956,16 @@ static Rect filesUp(){return {24,118,140,34};}
 static Rect filesSortButton(){return {180,118,240,34};}
 static Rect filesBackPage(){return {616,118,148,34};}
 static Rect filesNextPage(){return {780,118,148,34};}
-static Rect filesRow(unsigned i){return {24,160+int(i)*53,904,48};}
+static Rect filesRow(unsigned i){return {24,157+int(i)*48,904,43};}
 static Rect filesDetailBack(){return {24,420,180,36};}
+static String filesTotalLabel(){
+ char exact[24];snprintf(exact,sizeof(exact),"%llu",(unsigned long long)filesTotalBytes);
+ String result=String(exact)+" B";
+ if(filesTotalBytes>=1073741824ULL)result+=" ("+String(double(filesTotalBytes)/1073741824.0,1)+" GiB)";
+ else if(filesTotalBytes>=1048576ULL)result+=" ("+String(double(filesTotalBytes)/1048576.0,1)+" MiB)";
+ else if(filesTotalBytes>=1024ULL)result+=" ("+String(double(filesTotalBytes)/1024.0,1)+" KiB)";
+ return result;
+}
 static void filesScreen(){
  auto& d=M5.Display;
  textAt(tr("FILES"),24,82,3);textAt(storageMounted?storageMiB(storageFree())+" MiB FREE":"SD OFFLINE",650,88,2);
@@ -979,7 +994,10 @@ static void filesScreen(){
   textAt(e.folder?String("-"):String(e.bytes)+" B",r.x+760,r.y+10,2);
   d.drawFastHLine(r.x,r.y+r.h,r.w,TFT_BLACK);
  }
- if(filesLimited)textAt(tr("SCAN LIMITED: 512 entries / invalid names"),24,475,1);
+ String stats=String(tr("FILES"))+": "+String(filesTotalFiles)+" | "+tr("FOLDERS")+": "+String(filesTotalDirs)+" | "+tr("TOTAL")+": "+filesTotalLabel();
+ if(filesStatsPartial)stats=">= "+stats;
+ textAt(stats,24,453,2);
+ if(filesLimited)textAt(tr("SCAN LIMITED: 512 entries / invalid names"),24,477,1);
 }
 static bool filesTouch(int x,int y){
  if(filesDetail){if(filesDetailBack().contains(x,y)){filesDetail=false;return true;}return false;}
@@ -1083,7 +1101,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.3.0 - UI preview");
+    infoRow(195,tr("Firmware"),"0.3.1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -1158,7 +1176,7 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else button(filesHomeButton(),tr("FILES"));
   if(!setupActive){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  textAt(rotationSaved ? (rotation==3?"v0.3.0 | 180 deg":"v0.3.0 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  textAt(rotationSaved ? (rotation==3?"v0.3.1 | 180 deg":"v0.3.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
   d.endWrite();
