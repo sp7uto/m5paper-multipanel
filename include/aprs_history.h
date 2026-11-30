@@ -104,7 +104,6 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  aprsHistoryCount=count;xSemaphoreGive(aprsConfigLock);return doc["errors"].is<JsonArrayConst>()?206:200;
 }
 static void aprsTimeSynced(struct timeval*){aprsClockSynced=true;}
-static void meteoService();
 static void aprsHistoryWorker(void*){
  uint32_t last=0,done=0;bool online=false,clockStarted=false;
  for(;;){
@@ -119,7 +118,6 @@ static void aprsHistoryWorker(void*){
    online=true;done=gen;last=now;
    if(enabled){aprsHistoryStatus=-8;int status=historyFetch(gen,lat,lon,rad,watch);aprsHistoryStatus=status;aprsRevision.fetch_add(1);}
   }
-  meteoService();
   vTaskDelay(pdMS_TO_TICKS(1000));
  }
 }

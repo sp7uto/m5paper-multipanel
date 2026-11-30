@@ -9,7 +9,7 @@
 #include <mbedtls/sha256.h>
 #include "aprs.h"
 #include "aprs_history.h"
-#include "meteo.h"
+#include "sensors.h"
 #include "panel_clock.h"
 #include "storage.h"
 #include "aprs_cache.h"
@@ -695,7 +695,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.2");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -882,7 +882,7 @@ void drawHome(){
     glyph(i,r.x+14,r.y+12);
     textAt(tr(tiles[i].title),r.x+14,r.y+66,strlen(tr(tiles[i].title))>10?2:3);
     textAt(tr(tiles[i].subtitle),r.x+14,r.y+97,2);
-    String state=(i==0)?tr("READY"):(i==2)?(connected?tr("ONLINE"):tr("OFFLINE")) :(i==1)?(meteoSnapshot().valid?tr("LIVE"):tr("READY")):(i==7)?battery():(i==3)?(aprsOnline.load()?tr("LIVE"):tr("OFFLINE")):tr("PLANNED");
+    String state=(i==0)?tr("READY"):(i==2)?(connected?tr("ONLINE"):tr("OFFLINE")) :(i==4)?tr("READY"):(i==7)?battery():(i==3)?(aprsOnline.load()?tr("LIVE"):tr("OFFLINE")):tr("PLANNED");
     d.drawFastHLine(r.x+14,r.y+r.h-33,r.w-28,TFT_BLACK);
     textAt(state,r.x+14,r.y+r.h-25,2);
   }
@@ -2201,74 +2201,33 @@ static bool radarTouch(int x,int y){
  return false;
 }
 
-static uint32_t meteoDrawRevision=0;
-static const char* meteoTr(const char* en,const char* pl){return uiLang==UiLang::PL?pl:en;}
-static const char* meteoCondition(int c){
- if(c==0)return meteoTr("Clear","Bezchmurnie");
- if(c<=2&&c>=1)return meteoTr("Partly cloudy","Czesciowe chmury");
- if(c==3)return meteoTr("Overcast","Pochmurno");
- if(c==45||c==48)return meteoTr("Fog","Mgla");
- if(c>=51&&c<=57)return meteoTr("Drizzle","Mzawka");
- if(c>=61&&c<=67)return meteoTr("Rain","Deszcz");
- if(c>=71&&c<=77)return meteoTr("Snow","Snieg");
- if(c>=80&&c<=82)return meteoTr("Showers","Przelotny deszcz");
- if(c==85||c==86)return meteoTr("Snow showers","Przelotny snieg");
- if(c>=95&&c<=99)return meteoTr("Thunderstorm","Burza");
- return "--";
-}
-static String meteoValue(float v,const char* unit,int decimals=0){return isfinite(v)?String(v,decimals)+unit:"--";}
-static void meteoScreen(){
+static const char* sensorTr(const char* en,const char* pl){return uiLang==UiLang::PL?pl:en;}
+static void sensorScreen(){
  auto& d=M5.Display;
- meteoDrawRevision=meteoRevision.load();
- MpWeather w=meteoSnapshot();
- bool valid=w.valid&&w.generation==aprsGeneration.load();
- bool stale=valid&&(w.failed||!connected||millis()-w.updated>=1800000UL);
- int cw=(W-64)/3,x0=20,x1=x0+cw+12,x2=x1+cw+12,y=155;
- auto card=[&](int x,const char* title){d.drawRoundRect(x,y,cw,310,8,TFT_BLACK);textAt(title,x+12,y+12,2);d.drawFastHLine(x+12,y+38,cw-24,TFT_BLACK);};
- auto row=[&](int x,int yy,const char* label,const String& val){textAt(String(label)+": "+val,x+12,yy,2);};
- glyph(1,24,84);textAt("METEO",88,85,4);
- String loc=String(aprsLat,4)+" / "+String(aprsLon,4);
- if(fabsf(aprsLat-51.590748f)<0.001f&&fabsf(aprsLon-18.736974f)<0.001f)loc="Sieradz";
- textAt(loc,88,122,2);
- textAt(valid?String(w.stamp)+(stale?meteoTr(" STALE"," NIEAKT."):meteoTr(" LIVE"," AKT.")):(connected?meteoTr("Waiting for data","Oczekiwanie na dane"):meteoTr("Offline","Brak sieci")),W/2,120,2);
- card(x0,meteoTr("OUTDOOR - NOW","NA ZEWNATRZ - TERAZ"));
- card(x1,meteoTr("TOMORROW","JUTRO"));
- card(x2,meteoTr("AMBIENT - SHT30","OTOCZENIE - SHT30"));
- if(valid){
-  textAt(meteoValue(w.temp," C",1),x0+12,202,4);
-  textAt(meteoCondition(w.code),x0+12,239,2);
-  row(x0,268,meteoTr("Feels","Odczuw."),meteoValue(w.feels," C",1));
-  row(x0,292,meteoTr("Humidity","Wilg."),meteoValue(w.humidity,"%"));
-  row(x0,316,meteoTr("Pressure MSL","Cisn. MSL"),meteoValue(w.pressure," hPa"));
-  row(x0,340,meteoTr("Wind","Wiatr"),meteoValue(w.wind," km/h"));
-  row(x0,364,meteoTr("Direction","Kierunek"),meteoValue(w.direction," deg"));
-  if(w.rain>0)row(x0,388,meteoTr("Precip.","Opad"),meteoValue(w.rain," mm",1));
-  if(w.clouds>0)row(x0,412,meteoTr("Clouds","Chmury"),meteoValue(w.clouds,"%"));
-  textAt(w.tomorrow,x1+12,203,2);
-  textAt(meteoValue(w.low,"")+"/"+meteoValue(w.high," C"),x1+12,229,3);
-  textAt(meteoCondition(w.tomorrowCode),x1+12,263,2);
-  if(w.probability>0)row(x1,291,meteoTr("Rain chance","Ryzyko opadu"),meteoValue(w.probability,"%"));
-  if(w.total>0)row(x1,315,meteoTr("Precip.","Opad"),meteoValue(w.total," mm",1));
-  if(w.gust>0)row(x1,339,meteoTr("Gusts","Porywy"),meteoValue(w.gust," km/h"));
-  if(w.sunrise[0])row(x1,363,meteoTr("Sunrise","Wschod"),w.sunrise);
-  if(w.sunset[0])row(x1,387,meteoTr("Sunset","Zachod"),w.sunset);
- }else{
-  textAt(meteoTr("No data yet","Brak danych"),x0+12,205,2);
-  textAt(meteoTr("No forecast yet","Brak prognozy"),x1+12,205,2);
- }
- if(meteoLocal.valid){
-  textAt(meteoValue(meteoLocal.temp," C",1),x2+12,202,4);
-  row(x2,260,meteoTr("Humidity","Wilg."),meteoValue(meteoLocal.humidity,"%",1));
-  row(x2,295,meteoTr("Age","Wiek"),String((millis()-meteoLocal.updated)/1000)+" s");
- }else textAt(meteoTr("No sensor reading","Brak pomiaru"),x2+12,205,2);
- textAt(meteoTr("Onboard sensor","Czujnik w obudowie"),x2+12,344,2);
- textAt(meteoTr("Uncalibrated","Bez kalibracji"),x2+12,369,2);
- textAt(meteoTr("May be warmer","Mozliwe nagrzanie"),x2+12,394,2);
- textAt("Open-Meteo | SHT30",20,472,1);
+ glyph(4,28,90);textAt(sensorTr("SENSOR","CZUJNIKI"),92,97,4);
+ textAt(sensorTr("Onboard SHT30 - ambient","Wbudowany SHT30 - otoczenie"),92,136,2);
+ const int x=24,y=175,w=(W-60)/2,xx=x+w+12;
+ d.drawRoundRect(x,y,w,215,10,TFT_BLACK);d.drawRoundRect(xx,y,w,215,10,TFT_BLACK);
+ textAt(sensorTr("TEMPERATURE","TEMPERATURA"),x+20,y+18,3);
+ textAt(sensorTr("HUMIDITY","WILGOTNOSC"),xx+20,y+18,3);
+ textAt(sensorLocal.valid?String(sensorLocal.temp,1)+" C":"--",x+20,y+82,6);
+ textAt(sensorLocal.valid?String(sensorLocal.humidity,1)+" %":"--",xx+20,y+82,6);
+ const char* state=sensorLocal.valid?sensorTr("Reading OK","Pomiar OK"):sensorPending?sensorTr("Measuring","Pomiar w toku"):sensorTr("No reading","Brak pomiaru");
+ textAt(state,x+20,y+165,2);
+ textAt(sensorTr("Automatic: 60 s","Automatycznie: 60 s"),xx+20,y+165,2);
+ textAt(sensorTr("Uncalibrated - enclosure may warm sensor","Bez kalibracji - obudowa moze nagrzewac czujnik"),44,408,2);
+ textAt(sensorTr("Works offline | I2C 0x44","Dziala bez internetu | I2C 0x44"),44,440,2);
 }
-
+static void meteoPausedScreen(){
+ glyph(1,28,90);textAt("METEO",92,97,4);
+ textAt(sensorTr("Development paused","Prace wstrzymane"),92,136,2);
+ M5.Display.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
+ textAt(sensorTr("Weather service paused","Pobieranie pogody wstrzymane"),44,205,3);
+ textAt(sensorTr("Ambient readings: SENSOR","Pomiary otoczenia: CZUJNIKI"),44,265,2);
+}
 void drawDetail(unsigned i){
-  if(i==1){meteoScreen();return;}
+  if(i==1){meteoPausedScreen();return;}
+  if(i==4){sensorScreen();return;}
   if(i==3){radarScreen();return;}
   auto& d=M5.Display;
   glyph(i,28,90);
@@ -2276,7 +2235,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.2 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2359,7 +2318,6 @@ static void drawSetup(){
  }
 }
 void draw(){
-  meteoActive.store(!setupActive&&page==2);
   auto& d=M5.Display;
   uint8_t wanted=(!setupActive&&page==readerPage)?readerDisplayRotation():rotation;
   if(d.getRotation()!=wanted)d.setRotation(wanted);
@@ -2381,8 +2339,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.1 | 180 deg":"v0.6.1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.2 | 180 deg":"v0.6.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.2",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2449,7 +2407,7 @@ static void activateAt(int x,int y){
  if(page==galleryPage&&galleryFull){galleryTouch(x,y);focus=-1;draw();return;}
  if(page==filesPage&&faMode>=2){if(homeRect().contains(x,y)){filesReset();page=0;focus=-1;draw();}else if(faTouch(x,y)){focus=-1;draw();}return;}
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
- else if(refreshRect().contains(x,y)){if(page==2){meteoRefresh=true;meteoSensorRequested=true;}if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}if(page==readerPage){String p=readerPath;readerOpen(p);}draw();}
+ else if(refreshRect().contains(x,y)){if(page==5){sensorRequested=true;}if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}if(page==readerPage){String p=readerPath;readerOpen(p);}draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
@@ -2460,7 +2418,7 @@ static void activateAt(int x,int y){
  else if(!page&&galleryHomeButton().contains(x,y)){page=filesPage;filesEnter();filesPath="/multipanel/images";focus=-1;draw();}
  else if(page==filesPage&&filesTouch(x,y)){focus=-1;draw();}
  else if(!page&&filesHomeButton().contains(x,y)){page=filesPage;filesEnter();focus=-1;draw();}
- else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(x,y)){page=i+1;if(page==2){meteoRefresh=true;meteoSensorRequested=true;}focus=-1;draw();break;}}
+ else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(x,y)){page=i+1;if(page==5){sensorRequested=true;}focus=-1;draw();break;}}
 }
 void setup(){
   Serial.setRxBufferSize(4096);
@@ -2508,7 +2466,7 @@ void setup(){
   server.on("/sd-temp-delete",HTTP_POST,storageTempDelete);
   server.on("/language",HTTP_POST,saveLocale);
   aprsConfigLock=xSemaphoreCreateMutex();
-  if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",16384,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}
+  if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}
   draw();
   Serial.printf("MULTIPANEL_UI_READY width=%d height=%d\n",W,H);
 }
@@ -2538,7 +2496,7 @@ void loop(){
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
   if(!setupActive&&page==filesPage&&faMode>=2&&(!storageMounted||faEpoch!=sdAdminEpoch)&&faMode!=5){filesReset();focus=-1;draw();}
   if(!setupActive&&page==galleryPage&&galleryReady&&(!storageMounted||galleryEpoch!=sdAdminEpoch)){focus=-1;draw();}
-  if(!setupActive&&page==2){bool sensorChanged=meteoLocalPoll();if(sensorChanged||meteoDrawRevision!=meteoRevision.load()){draw();}}
+  if(!setupActive&&page==5&&sensorLocalPoll()){draw();}
   if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
   if(!setupActive&&page==readerPage&&readerReady&&(!storageMounted||readerEpoch!=sdAdminEpoch)){focus=-1;draw();}
   if(page==readerPage&&readerReady&&!rebootAt&&!sdUploadSeen&&!usbPutActive){
