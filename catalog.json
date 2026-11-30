@@ -3,6 +3,22 @@
   "device": "m5paper-v1.1",
   "builds": [
     {
+      "id": "v0.6.4-46398845403",
+      "device": "m5paper-v1.1",
+      "version": "v0.6.4",
+      "sourceCommit": "2b55b147e4a9848c461c41c43c9b6beaf07cbd37",
+      "runId": 46398845403,
+      "channel": "test",
+      "bytes": 2764320,
+      "sha256": "21cb745857d7fd2e50da8f4a82419e0aae1c58c08f7b6e58a7051c60961e718a",
+      "md5": "a7a5a37da3a834ee856aa28b0b2a275a",
+      "sampleSha256": "8409cb541f72a0f90e4db335a826868396f9efbf956880703a3c7a9d5a7c9459",
+      "path": "builds/v0.6.4-46398845403/firmware.bin",
+      "appOffset": 65536,
+      "partitionSha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+      "buildValidated": true
+    },
+    {
       "id": "v0.6.3-46349700421",
       "device": "m5paper-v1.1",
       "version": "v0.6.3",
