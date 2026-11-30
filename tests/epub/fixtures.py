@@ -37,3 +37,28 @@ for kind in ("nav","ncx"):
         z.writestr("OEBPS/Text/a chapter.xhtml",'<html><body><h1 id="start">Pierwszy</h1><p id="sub">Sekcja <a href="b.xhtml#note">[1]</a>.</p><p><a href="#start">Powrot</a> <a href="https://example.org">External</a></p></body></html>')
         z.writestr("OEBPS/Text/b.xhtml",'<html><body><h1>Drugi</h1><p id="note">Przypis <a href="a%20chapter.xhtml#sub">Wroc</a>.</p></body></html>')
         z.writestr("OEBPS/nav.xhtml" if kind=="nav" else "OEBPS/toc.ncx",nav if kind=="nav" else ncx)
+
+# Reproduce the flag pattern found in a real EPUB2 without copying any book text.
+# Set flags in both local and central headers; actual method/data/CRC stay intact.
+import struct
+def with_flags(source, target, flags, mismatch=False):
+    data=bytearray((root/source).read_bytes())
+    with zipfile.ZipFile(root/source) as z:
+        at=z.start_dir
+        for item in z.infolist():
+            assert struct.unpack_from("<I",data,at)[0]==0x02014b50
+            assert struct.unpack_from("<I",data,item.header_offset)[0]==0x04034b50
+            struct.pack_into("<H",data,at+8,flags)
+            struct.pack_into("<H",data,item.header_offset+6,flags ^ (0x10 if mismatch else 0))
+            nl,xl,cl=struct.unpack_from("<HHH",data,at+28)
+            at+=46+nl+xl+cl
+    (root/target).write_bytes(data)
+make("epub2-original.epub",package=opf.replace('version="3.0"','version="2.0"'))
+with_flags("epub2-original.epub","epub2-flags0816.epub",0x0816)
+with_flags("epub2-original.epub","flag-mismatch.epub",0x0816,True)
+with_flags("epub2-original.epub","flag-encrypted.epub",0x0817)
+with_flags("epub2-original.epub","flag-patched.epub",0x0836)
+with_flags("epub2-original.epub","flag-strong-encryption.epub",0x0856)
+with_flags("bad-crc.epub","flags-bad-crc.epub",0x0816)
+# EPUB2 NCX navigation must still work with the same ZIP compatibility flags.
+with_flags("ncx.epub","ncx-flags0816.epub",0x0816)

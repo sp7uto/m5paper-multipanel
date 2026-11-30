@@ -87,7 +87,11 @@ struct Zip {
   bool dup;const uint8_t* p=find(name,dup);if(!p||!validName(name))return false;
   uint16_t flags=u16(p+8),method=u16(p+10);uint32_t packed=u32(p+20),plain=u32(p+24),off=u32(p+42);
   // ZIP stored or raw DEFLATE, optional data descriptor, UTF-8 names.
-  if((flags&~uint16_t(0x080e))||(method!=0&&method!=8)||!plain||plain>EntryMax||!packed||packed>EntryMax||!range(off,30,cdOff))return false;
+  // Some EPUB producers also set bit 4 on ordinary stored/DEFLATE entries.
+  // Accept that compatibility bit only with the existing method 0/8 checks;
+  // require matching local flags, exact decoded length and CRC as before.
+  // No encrypted, patched-data, strong-encryption or other unknown flags.
+  if((flags&~uint16_t(0x081e))||(method!=0&&method!=8)||!plain||plain>EntryMax||!packed||packed>EntryMax||!range(off,30,cdOff))return false;
   uint8_t localHead[30];if(!io.read(io.ctx,off,localHead,30)||u32(localHead)!=0x04034b50||u16(localHead+6)!=flags||u16(localHead+8)!=method||u16(localHead+26)!=name.size())return false;
   if(!(flags&8)&&(u32(localHead+14)!=u32(p+16)||u32(localHead+18)!=packed||u32(localHead+22)!=plain))return false;
   uint32_t header=30u+u16(localHead+26)+u16(localHead+28);if(!range(off,header,cdOff)||!range(off+header,packed,cdOff))return false;

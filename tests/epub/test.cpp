@@ -10,14 +10,14 @@ bool inflateRaw(const uint8_t* in,size_t n,uint8_t* out,size_t len){z_stream s{}
 uint32_t crc(const uint8_t* p,size_t n){return crc32(0,p,n);}
 void yieldNow(){}
 int main(){
- for(auto name:{"ok","drm","bad-path","bad-xhtml","oversize","bad-crc","truncated"}){
+ for(auto name:{"ok","epub2-flags0816","drm","bad-path","bad-xhtml","oversize","bad-crc","truncated","flag-mismatch","flag-encrypted","flag-patched","flag-strong-encryption","flags-bad-crc"}){
   std::ifstream f(std::string("epub-fixtures/")+name+".epub",std::ios::binary);assert(f);
   Bytes b((std::istreambuf_iterator<char>(f)),{});mp_epub::IO io{&b,rd,malloc,free,inflateRaw,crc,yieldNow};auto r=mp_epub::read(io,b.size());
-  if(std::string(name)=="ok"){assert(r.data&&r.chapters==2);std::string text((char*)r.data,r.length);assert(text=="Pierwszy\n\nZażółć gęślą jaźń & Łódź.\n\nA\nB\n\nDrugi\n\nKoniec.");assert(r.navigation&&r.navigation->chapters==2&&r.navigation->toc==2);free(r.navigation);free(r.data);}
+  if(std::string(name)=="ok"||std::string(name)=="epub2-flags0816"){assert(r.data&&r.chapters==2);std::string text((char*)r.data,r.length);assert(text=="Pierwszy\n\nZażółć gęślą jaźń & Łódź.\n\nA\nB\n\nDrugi\n\nKoniec.");assert(r.navigation&&r.navigation->chapters==2&&r.navigation->toc==2);free(r.navigation);free(r.data);}
   else assert(!r.data&&r.error);
   printf("EPUB_TEST_%s=OK\n",name);
  }
- for(auto name:{"nav","ncx"}){
+ for(auto name:{"nav","ncx","ncx-flags0816"}){
   std::ifstream f(std::string("epub-fixtures/")+name+".epub",std::ios::binary);assert(f);
   Bytes b((std::istreambuf_iterator<char>(f)),{});mp_epub::IO io{&b,rd,malloc,free,inflateRaw,crc,yieldNow};auto r=mp_epub::read(io,b.size());
   assert(r.data&&r.navigation);auto& n=*r.navigation;std::string text((char*)r.data,r.length);
