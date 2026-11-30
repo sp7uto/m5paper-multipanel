@@ -1,0 +1,5 @@
+# Automatic Web Flasher publication / Automatyczna publikacja
+
+PL: Każda udana kompilacja M5Paper z main lub meteo-v0.6.0 jest publikowana przez osobny workflow do gałęzi web-installer-assets jako niezmienny katalog wersja+runId. Zapisuje SHA-256, MD5, rozmiar i SHA-256 pierwszych 4096 B. Pierwsze uruchomienie importuje cztery dokładne historyczne artefakty bez rekompilacji. v0.6.0 odrzucona (tylko identyfikacja źródła), v0.5.3.4 stabilna, pozostałe testowe. Brak publikacji bootloadera/pełnego obrazu. Nowe gałęzie wymagają jawnego dopisania do listy. Nie jest to sprzętowa akceptacja nowych wersji.
+
+EN: Successful builds on main or meteo-v0.6.0 publish immutable version+run directories and catalog from the actual CI artifact, not a rebuild. SHA-256, MD5, size and first 4096-byte SHA-256 are recorded. Historical artifacts pinned to exact known hashes. Rejected v0.6.0 is source-identification only; v0.5.3.4 stable, others test. App only; future branches must be explicitly allowed. Hardware acceptance remains separate.

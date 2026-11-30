@@ -1,0 +1,67 @@
+name: Publish M5Paper Web Flasher assets
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-web-firmware.yml'
+      - 'scripts/publish_web_firmware.py'
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["M5Paper UI preview validation"]
+    types: [completed]
+    branches: [main, meteo-v0.6.0]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: m5paper-web-assets
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Collect and validate CI artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/publish_web_firmware.py "$RUNNER_TEMP/web-assets"
+      - name: Publish immutable build directories and catalog
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin web-installer-assets; then
+            git fetch origin refs/heads/web-installer-assets
+            git checkout -B web-installer-assets FETCH_HEAD
+          else
+            git checkout --orphan web-installer-assets
+            git rm -rf .
+          fi
+          python - <<'PY'
+          import json,pathlib,os,hashlib,shutil
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"web-assets"
+          catalog=pathlib.Path("catalog.json")
+          records=json.loads(catalog.read_text())["builds"] if catalog.exists() else []
+          by_id={r["id"]:r for r in records}
+          for r in json.loads((root/"new-records.json").read_text()):
+              key=r["id"]
+              src=root/"builds"/key
+              dst=pathlib.Path("builds")/key
+              if key in by_id:
+                  assert by_id[key]==r and hashlib.sha256((dst/"firmware.bin").read_bytes()).hexdigest()==r["sha256"],"Immutable asset collision"
+              else:
+                  assert not dst.exists()
+                  shutil.copytree(src,dst)
+                  by_id[key]=r
+          records=sorted(by_id.values(),key=lambda x:x["runId"],reverse=True)
+          catalog.write_text(json.dumps({"schema":1,"device":"m5paper-v1.1","builds":records},indent=2)+"\n")
+          PY
+          git add -f builds catalog.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish M5Paper application catalog from run $GITHUB_RUN_ID"
+            git push origin HEAD:refs/heads/web-installer-assets
+          fi
