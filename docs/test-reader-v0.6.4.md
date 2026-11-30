@@ -20,11 +20,11 @@ Method / Metoda: User-reported physical-device tests, not emulator results / Wyn
 | Dodawanie zakładek | Adding bookmarks | PASS |
 | Zapamiętywanie pozycji po restarcie | Position retained after restart | PASS |
 | Tryb pełnoekranowy | Fullscreen mode | PASS |
-| Automatyczne przewracanie stron | Automatic page turning | NOT CONFIRMED |
+| Automatyczne przewracanie stron | Automatic page turning | FAIL (follow-up user report) |
 | Brak samoczynnych restartów | No spontaneous restarts during test | PASS |
 
-PL: 11/12 potwierdzonych, 0 zgłoszonych niepowodzeń, 1 funkcja niepotwierdzona. Poprawka zgodności EPUB została potwierdzona na rzeczywistej książce bez konwersji. Nie oznacza to pełnej zgodności ze wszystkimi EPUB ani akceptacji pozostałych modułów v0.6.4 (w szczególności SENSOR). Automatyczne przewracanie stron wymaga osobnej próby. Brak dodatkowych uwag użytkownika. Nie zmieniono kodu ani statusu kanału firmware.
+PL: 11/12 potwierdzonych, 1 zgłoszone niepowodzenie (uzupełnienie testu: automatyczne przewracanie stron nie działa). Poprawka zgodności EPUB została potwierdzona na rzeczywistej książce bez konwersji. Nie oznacza to pełnej zgodności ze wszystkimi EPUB ani akceptacji pozostałych modułów v0.6.4 (w szczególności SENSOR). Automatyczne przewracanie stron wymaga osobnej próby. Brak dodatkowych uwag użytkownika. Nie zmieniono kodu ani statusu kanału firmware.
 
-EN: 11/12 confirmed, no reported failures, one unconfirmed function. EPUB compatibility fix verified on the original real-world book without conversion. This does not establish universal EPUB compatibility or acceptance of other v0.6.4 modules, particularly SENSOR. Automatic page turning needs a separate test. No additional user notes. No source-code or firmware-channel changes.
+EN: 11/12 confirmed, one failure (follow-up test: automatic page turning does not work). EPUB compatibility fix verified on the original real-world book without conversion. This does not establish universal EPUB compatibility or acceptance of other v0.6.4 modules, particularly SENSOR. Automatic page turning needs a separate test. No additional user notes. No source-code or firmware-channel changes.
 
 See / Zobacz: [EPUB compatibility change](epub-compatibility-v0.6.4.md).
