@@ -1,0 +1,16 @@
+{
+  "id": "v0.6.1-46346029993",
+  "device": "m5paper-v1.1",
+  "version": "v0.6.1",
+  "sourceCommit": "d92c58f69613fb6598c8ece0c5af731cdf1d2aea",
+  "runId": 46346029993,
+  "channel": "test",
+  "bytes": 2767136,
+  "sha256": "e2caf65a93f835d1b005ce7b79c4678eb5dd05a3ec1531c7ba84b688fc7fbcab",
+  "md5": "1bc9968e98934d885356330d28c4176b",
+  "sampleSha256": "4b0e92969a64f2835f64e46faced99c47800062a14f20228e589ee717ed8f73c",
+  "path": "builds/v0.6.1-46346029993/firmware.bin",
+  "appOffset": 65536,
+  "partitionSha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+  "buildValidated": true
+}

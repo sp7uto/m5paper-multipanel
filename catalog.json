@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "device": "m5paper-v1.1",
+  "builds": [
+    {
+      "id": "v0.6.2-46347360732",
+      "device": "m5paper-v1.1",
+      "version": "v0.6.2",
+      "sourceCommit": "60798ea57bc02ccdb38484d984fc5727babf0740",
+      "runId": 46347360732,
+      "channel": "test",
+      "bytes": 2756240,
+      "sha256": "55832bef8e3309a6cfe0e51ad6fcabc4ff868dde7c28ee90eb9e78084d8ed82f",
+      "md5": "55e6202aa6ad29408ce8b149e1c707e0",
+      "sampleSha256": "04e7ac26a7fbf7e230332aa36d1fc5b99f4ed9fc5a3cb450223c1c3ae5974ccb",
+      "path": "builds/v0.6.2-46347360732/firmware.bin",
+      "appOffset": 65536,
+      "partitionSha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+      "buildValidated": true
+    },
+    {
+      "id": "v0.6.1-46346029993",
+      "device": "m5paper-v1.1",
+      "version": "v0.6.1",
+      "sourceCommit": "d92c58f69613fb6598c8ece0c5af731cdf1d2aea",
+      "runId": 46346029993,
+      "channel": "test",
+      "bytes": 2767136,
+      "sha256": "e2caf65a93f835d1b005ce7b79c4678eb5dd05a3ec1531c7ba84b688fc7fbcab",
+      "md5": "1bc9968e98934d885356330d28c4176b",
+      "sampleSha256": "4b0e92969a64f2835f64e46faced99c47800062a14f20228e589ee717ed8f73c",
+      "path": "builds/v0.6.1-46346029993/firmware.bin",
+      "appOffset": 65536,
+      "partitionSha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+      "buildValidated": true
+    },
+    {
+      "id": "v0.6.0-46342824997",
+      "device": "m5paper-v1.1",
+      "version": "v0.6.0",
+      "sourceCommit": "ec30c4d80cded33b99e994578e397edda30e3660",
+      "runId": 46342824997,
+      "channel": "rejected",
+      "bytes": 2764144,
+      "sha256": "b603b8b87335112a29300b8371ab13ba22b87ea23b6c2d7cf7fdfb6c911b268f",
+      "md5": "62ac930722ab76ea94e94fdbad90370f",
+      "sampleSha256": "1843204917c9ff21d6535bcec3acfa82afd2220b6b0157436dfc91902996728a",
+      "path": "builds/v0.6.0-46342824997/firmware.bin",
+      "appOffset": 65536,
+      "partitionSha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+      "buildValidated": true
+    },
+    {
+      "id": "v0.5.3.4-46325914725",
+      "device": "m5paper-v1.1",
+      "version": "v0.5.3.4",
+      "sourceCommit": "a0f683ce1338b52e1605521c4428a318a0387e70",
+      "runId": 46325914725,
+      "channel": "stable",
+      "bytes": 2753536,
+      "sha256": "26dfe9109bb2d65439dc192efa52d571eac8c7a43c40246c664df639f3a454f1",
+      "md5": "3dbaee96c325ad6e53184389c5cbd7da",
+      "sampleSha256": "3966024dc530fdacfab2f1f6f819e593335cd52b9a64d4dd044b9c829de0aa06",
+      "path": "builds/v0.5.3.4-46325914725/firmware.bin",
+      "appOffset": 65536,
+      "partitionSha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+      "buildValidated": true
+    }
+  ]
+}
