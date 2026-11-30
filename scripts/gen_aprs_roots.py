@@ -26,7 +26,8 @@ for required in ("GTS Root R1", "GTS Root R4", "ISRG Root X1", "ISRG Root X2"):
 pem = "".join(roots[n] for n in sorted(roots))
 assert 4 <= len(roots) <= 40 and len(pem) <= 65536
 out = Path(env.subst("$PROJECT_DIR")) / "include/generated_aprs_roots.h"
-content = '#pragma once\nstatic const char aprsRootsPem[] = R"PEM(' + pem + ')PEM";\n'
+weather_pem = "".join(roots[n] for n in ("ISRG Root X1", "ISRG Root X2"))
+content = '#pragma once\nstatic const char aprsRootsPem[] = R"PEM(' + pem + ')PEM";\nstatic const char weatherRootsPem[] = R"PEM(' + weather_pem + ')PEM";\n'
 if not out.exists() or out.read_text() != content:
     out.write_text(content)
 print("APRS_PEM_ROOTS_OK", len(roots), len(pem))

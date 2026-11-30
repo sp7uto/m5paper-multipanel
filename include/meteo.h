@@ -31,13 +31,16 @@ static bool meteoFetch(float lat,float lon,MpWeather& s){
  String url="https://api.open-meteo.com/v1/forecast?latitude="+String(lat,6)+"&longitude="+String(lon,6)
   +"&current=temperature_2m,apparent_temperature,relative_humidity_2m,pressure_msl,wind_speed_10m,wind_direction_10m,precipitation,cloud_cover,weather_code"
   +"&daily=weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max,precipitation_sum,wind_gusts_10m_max,sunrise,sunset&timezone=auto&forecast_days=2";
- WiFiClientSecure tls;tls.setCACert(aprsRootsPem);tls.setHandshakeTimeout(10);
+ Serial.printf("METEO_STAGE=HTTPS_BEGIN HEAP=%u INTERNAL=%u LARGEST=%u STACK=%u\n",ESP.getFreeHeap(),(unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),(unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),(unsigned)uxTaskGetStackHighWaterMark(nullptr));
+ WiFiClientSecure tls;tls.setCACert(weatherRootsPem);tls.setHandshakeTimeout(10);
  HTTPClient http;http.setConnectTimeout(6000);http.setTimeout(8000);http.setReuse(false);
  if(!http.begin(tls,url))return false;
  http.addHeader("Accept","application/json");
- int status=http.GET();Serial.printf("METEO_HTTP=%d\n",status);
+ Serial.println("METEO_STAGE=HTTP_GET");vTaskDelay(pdMS_TO_TICKS(20));
+ int status=http.GET();Serial.printf("METEO_HTTP=%d\n",status);vTaskDelay(pdMS_TO_TICKS(20));
  if(status!=200||http.getSize()>8192){http.end();return false;}
- HistoryBuffer response;int count=http.writeToStream(&response);http.end();
+ Serial.println("METEO_STAGE=BODY");
+ HistoryBuffer response;int count=http.writeToStream(&response);http.end();vTaskDelay(pdMS_TO_TICKS(20));
  if(count<0||response.overflow||response.data.length()>8192)return false;
  DynamicJsonDocument doc(8192);
  if(deserializeJson(doc,response.data))return false;
@@ -58,26 +61,37 @@ static bool meteoFetch(float lat,float lon,MpWeather& s){
  meteoTime(next.sunrise,daily["sunrise"][1]|"");meteoTime(next.sunset,daily["sunset"][1]|"");
  next.valid=true;next.updated=millis();s=next;return true;
 }
-static void meteoWorker(void*){
- uint32_t last=0,interval=0,genDone=UINT32_MAX;bool wasActive=false;
- for(;;){
-  bool active=meteoActive.load()&&!aprsPause.load()&&WiFi.status()==WL_CONNECTED;
-  if(active&&!wasActive)meteoRefresh=true;
-  wasActive=active;
-  uint32_t now=millis(),gen=aprsGeneration.load();
-  if(active&&aprsUtc()&&aprsConfigLock&&(meteoRefresh.load()||gen!=genDone||!interval||now-last>=interval)&&(!last||now-last>=15000UL)&&ESP.getFreeHeap()>=80000){
-   meteoRefresh.exchange(false);last=now;
-   float lat,lon;
-   xSemaphoreTake(aprsConfigLock,portMAX_DELAY);lat=aprsLat;lon=aprsLon;gen=aprsGeneration.load();xSemaphoreGive(aprsConfigLock);
-   MpWeather s=meteoSnapshot();
-   if(s.generation!=gen)s=MpWeather();
-   bool ok=meteoFetch(lat,lon,s);
-   genDone=gen;interval=ok?900000UL:60000UL;
-   if(gen==aprsGeneration.load()&&!aprsPause.load()){s.generation=gen;s.failed=!ok;meteoPublish(s);}
-   Serial.printf("METEO_FETCH_OK=%d\n",ok);
-  }
-  vTaskDelay(pdMS_TO_TICKS(1000));
+// Called exclusively by the existing APRS HTTPS worker, never concurrently with
+// historyFetch. No second TLS task/stack. Yield CPU to idle at equal priority;
+// watchdog remains enabled. Wi-Fi/reader/UI keep their existing priorities.
+static void meteoService(){
+ static uint32_t last=0,interval=0,genDone=UINT32_MAX;
+ static bool wasActive=false;
+ bool active=meteoActive.load()&&!aprsPause.load()&&WiFi.status()==WL_CONNECTED;
+ if(active&&!wasActive)meteoRefresh=true;
+ wasActive=active;
+ if(!active||!aprsUtc()||!aprsConfigLock)return;
+ uint32_t now=millis(),gen=aprsGeneration.load();
+ if(!(meteoRefresh.load()||gen!=genDone||!interval||now-last>=interval)|| (last&&now-last<15000UL))return;
+ last=now;
+ if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<64000||
+    heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<24000){
+  Serial.println("METEO_DEFER_LOW_INTERNAL_HEAP");return;
  }
+ meteoRefresh.exchange(false);
+ float lat,lon;
+ xSemaphoreTake(aprsConfigLock,portMAX_DELAY);lat=aprsLat;lon=aprsLon;gen=aprsGeneration.load();xSemaphoreGive(aprsConfigLock);
+ MpWeather s=meteoSnapshot();
+ if(s.generation!=gen)s=MpWeather();
+ UBaseType_t priority=uxTaskPriorityGet(nullptr);
+ vTaskPrioritySet(nullptr,tskIDLE_PRIORITY);
+ vTaskDelay(pdMS_TO_TICKS(20));
+ bool ok=meteoFetch(lat,lon,s);
+ vTaskDelay(pdMS_TO_TICKS(20));
+ vTaskPrioritySet(nullptr,priority);
+ genDone=gen;interval=ok?900000UL:60000UL;
+ if(gen==aprsGeneration.load()&&!aprsPause.load()){s.generation=gen;s.failed=!ok;meteoPublish(s);}
+ Serial.printf("METEO_FETCH_OK=%d STACK=%u\n",ok,(unsigned)uxTaskGetStackHighWaterMark(nullptr));
 }
 // Read the onboard SHT30 using the already initialized internal I2C bus.
 // Main loop only, no concurrent M5.update or display operations.
