@@ -695,7 +695,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.2");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.3");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -758,6 +758,27 @@ static void storageDownload(){
  if(sent!=expected)Serial.println("SD_DOWNLOAD_INCOMPLETE");
 }
 
+static void loadSensorCorrections(){
+ Preferences n;if(!n.begin("multipanel",true))return;
+ mp_sensor::Corrections c;
+ if(n.isKey("sensor_cal_v1")&&n.getBytesLength("sensor_cal_v1")==sizeof(c)&&n.getBytes("sensor_cal_v1",&c,sizeof(c))==sizeof(c)&&mp_sensor::valid(c))sensorCorrection=c;
+ n.end();
+}
+static void saveSensorCorrections(){
+ if(!setupAuthorized())return;
+ if(rebootAt||server.arg("nonce")!=setupNonce){server.send(403,"text/plain","Forbidden");return;}
+ String ts=server.arg("st"),hs=server.arg("sh");ts.replace(',','.');hs.replace(',','.');
+ mp_sensor::Corrections c;
+ if(!parseNumber(ts,c.temp)||!parseNumber(hs,c.humidity)||!mp_sensor::valid(c)){server.send(400,"text/plain",webTr("Invalid correction range","Nieprawidłowy zakres korekty"));return;}
+ if(c.temp!=sensorCorrection.temp||c.humidity!=sensorCorrection.humidity){
+  Preferences n;if(!n.begin("multipanel",false)){server.send(500,"text/plain","NVS unavailable");return;}
+  mp_sensor::Corrections verify;
+  bool ok=n.putBytes("sensor_cal_v1",&c,sizeof(c))==sizeof(c)&&n.getBytes("sensor_cal_v1",&verify,sizeof(verify))==sizeof(verify)&&verify.temp==c.temp&&verify.humidity==c.humidity;n.end();
+  if(!ok){server.send(500,"text/plain","NVS verification failed");return;}
+  sensorCorrection=c;localeRedraw=true;
+ }
+ server.sendHeader("Location","/#sensors");server.send(303,"text/plain","");
+}
 static void setupForm(){
  if(!setupAuthorized())return;
  String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</h1><p><a href='/aprs'>"+String(webTr("APRS diagnostics","Diagnostyka APRS"))+"</a> | <a href='/storage'>"+String(webTr("STORAGE","PAMIĘĆ"))+"</a> | <a href='/files'>"+String(webTr("SD card","Karta SD"))+"</a></p>";
@@ -766,6 +787,11 @@ static void setupForm(){
  const char* names[]={"System","Meteo","Sieć","APRS","Czujniki","HA","Radio","Zasilanie","Galeria","Czytnik"};
  for(unsigned i=0;i<mp_locale::Modules;i++)h+="<label>"+String(webTr(ids[i],names[i]))+langSelect("lm"+String(i),localeConfig[i+1],true)+"</label>";
  h+="<button>"+String(webTr("Save languages","Zapisz języki"))+"</button></fieldset></form>";
+ h+="<form id=sensors method=post action=/sensor-calibration><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+String(webTr("SENSORS - SHT30 calibration","CZUJNIKI - kalibracja SHT30"))+"</legend>";
+ h+="<label>"+String(webTr("Temperature correction (C)","Korekta temperatury (°C)"))+"<input type=number name=st min=-20 max=20 step=0.1 required value='"+String(sensorCorrection.temp,1)+"'></label>";
+ h+="<label>"+String(webTr("Humidity correction (percentage points)","Korekta wilgotności (pkt proc.)"))+"<input type=number name=sh min=-50 max=50 step=0.1 required value='"+String(sensorCorrection.humidity,1)+"'></label>";
+ if(sensorLocal.valid){auto v=mp_sensor::calculate(sensorLocal.temp,sensorLocal.humidity,sensorCorrection);h+="<p>"+String(webTr("Raw","Surowe"))+": "+String(sensorLocal.temp,1)+" C / "+String(sensorLocal.humidity,1)+"% &rarr; "+String(webTr("Corrected","Po korekcie"))+": "+String(v.temp,1)+" C / "+String(v.humidity,1)+"%</p>";}
+ h+="<button>"+String(webTr("Save sensor corrections","Zapisz korekty czujników"))+"</button></fieldset></form>";
  h+="<form method=post action=/save><input type=hidden name=nonce value='"+setupNonce+"'><h2>"+webTr("Shared Wi-Fi","Wspólne Wi-Fi")+"</h2><label>SSID<input name=ssid maxlength=32 required value='"+esc(ssid)+"'></label><label>"+webTr("WPA password (leave blank to keep existing for same SSID)","Hasło WPA (puste zachowuje hasło tej samej sieci)")+"<input type=password name=pw maxlength=63 autocomplete=new-password></label>";
  h+="<h2>"+String(webTr("APRS / METEO shared location","APRS / METEO – wspólna lokalizacja"))+"</h2><label>"+webTr("APRS login (blank disables)","Znak APRS (puste wyłącza)")+"<input name=ac maxlength=15 value='"+esc(aprsCall)+"'></label><label>"+webTr("Latitude","Szerokość geograficzna")+"<input name=lat required value='"+String(aprsLat,6)+"'></label><label>"+webTr("Longitude","Długość geograficzna")+"<input name=lon required value='"+String(aprsLon,6)+"'></label><label>"+webTr("Radar radius km","Promień radaru km")+"<input type=number min=1 max=100 name=ar required value='"+String(aprsRadius,0)+"'></label>";
  for(int i=0;i<3;i++)h+="<label>"+String(webTr("Tracker ","Obserwowany znak "))+String(i+1)+"<input name=aw"+String(i)+" maxlength=15 value='"+esc(aprsWatch[i])+"'></label>";
@@ -2202,21 +2228,55 @@ static bool radarTouch(int x,int y){
 }
 
 static const char* sensorTr(const char* en,const char* pl){return uiLang==UiLang::PL?pl:en;}
+static bool sensorGraph=false;
+static Rect sensorTab(int i){return {W-320+i*148,96,140,34};}
+static String sensorValue(float v,const char* u,int decimals=1){return isfinite(v)?String(v,decimals)+u:"--";}
+static void sensorPlot(int x,int y,int w,int h,bool humidity){
+ auto& d=M5.Display;uint32_t now=millis();
+ auto s=mp_sensor::stats(sensorHistory,now,sensorCorrection,humidity);
+ d.drawRoundRect(x,y,w,h,8,TFT_BLACK);
+ textAt(humidity?sensorTr("HUMIDITY %","WILGOTNOSC %"):sensorTr("TEMPERATURE C","TEMPERATURA C"),x+12,y+12,2);
+ if(!s.count){textAt(sensorTr("No history yet","Brak historii"),x+12,y+70,2);return;}
+ textAt("MIN "+String(s.lo,1)+"  AVG "+String(s.mean,1)+"  MAX "+String(s.hi,1),x+12,y+39,1);
+ const int gx=x+60,gy=y+76,gw=w-76,gh=h-116;
+ float lo=s.lo,hi=s.hi;
+ if(hi-lo<1){float center=(hi+lo)/2;lo=center-0.5f;hi=center+0.5f;}
+ textAt(String(hi,1),x+8,gy,1);textAt(String(lo,1),x+8,gy+gh-8,1);
+ d.drawRect(gx,gy,gw,gh,TFT_BLACK);
+ int px=0,py=0;uint32_t previous=0;bool have=false;
+ for(unsigned i=0;i<sensorHistory.count;i++){
+  const auto& p=sensorHistory.get(i);uint32_t age=now-p.at;if(age>3600000UL)continue;
+  auto v=mp_sensor::calculate(p.temp,p.humidity,sensorCorrection);float n=humidity?v.humidity:v.temp;if(!isfinite(n))continue;
+  int xx=gx+1+int((gw-3)*(1.0f-age/3600000.0f));
+  int yy=gy+1+int((gh-3)*(1.0f-(n-lo)/(hi-lo)));
+  if(have&&uint32_t(p.at-previous)<=120000UL)d.drawLine(px,py,xx,yy,TFT_BLACK);
+  d.fillCircle(xx,yy,2,TFT_BLACK);px=xx;py=yy;previous=p.at;have=true;
+ }
+ textAt("-60 min",gx,y+h-28,1);textAt(sensorTr("NOW","TERAZ"),gx+gw-45,y+h-28,1);
+}
 static void sensorScreen(){
  auto& d=M5.Display;
  glyph(4,28,90);textAt(sensorTr("SENSOR","CZUJNIKI"),92,97,4);
  textAt(sensorTr("Onboard SHT30 - ambient","Wbudowany SHT30 - otoczenie"),92,136,2);
- const int x=24,y=175,w=(W-60)/2,xx=x+w+12;
- d.drawRoundRect(x,y,w,215,10,TFT_BLACK);d.drawRoundRect(xx,y,w,215,10,TFT_BLACK);
- textAt(sensorTr("TEMPERATURE","TEMPERATURA"),x+20,y+18,3);
- textAt(sensorTr("HUMIDITY","WILGOTNOSC"),xx+20,y+18,3);
- textAt(sensorLocal.valid?String(sensorLocal.temp,1)+" C":"--",x+20,y+82,6);
- textAt(sensorLocal.valid?String(sensorLocal.humidity,1)+" %":"--",xx+20,y+82,6);
- const char* state=sensorLocal.valid?sensorTr("Reading OK","Pomiar OK"):sensorPending?sensorTr("Measuring","Pomiar w toku"):sensorTr("No reading","Brak pomiaru");
- textAt(state,x+20,y+165,2);
- textAt(sensorTr("Automatic: 60 s","Automatycznie: 60 s"),xx+20,y+165,2);
- textAt(sensorTr("Uncalibrated - enclosure may warm sensor","Bez kalibracji - obudowa moze nagrzewac czujnik"),44,408,2);
- textAt(sensorTr("Works offline | I2C 0x44","Dziala bez internetu | I2C 0x44"),44,440,2);
+ button(sensorTab(0),sensorTr("VALUES","POMIARY"));button(sensorTab(1),sensorTr("HISTORY","HISTORIA"));
+ d.drawRect(sensorTab(sensorGraph?1:0).x-2,94,144,38,TFT_BLACK);
+ if(sensorGraph){
+  int w=(W-60)/2;sensorPlot(24,175,w,260,false);sensorPlot(24+w+12,175,w,260,true);
+  textAt(sensorTr("Last 60 min while awake | RAM history","Ostatnie 60 min pracy | historia RAM"),44,450,2);return;
+ }
+ const int x=24,y=170,w=(W-60)/2,xx=x+w+12;
+ auto v=mp_sensor::calculate(sensorLocal.valid?sensorLocal.temp:NAN,sensorLocal.valid?sensorLocal.humidity:NAN,sensorCorrection);
+ d.drawRoundRect(x,y,w,125,10,TFT_BLACK);d.drawRoundRect(xx,y,w,125,10,TFT_BLACK);
+ textAt(sensorTr("TEMPERATURE","TEMPERATURA"),x+20,y+12,2);
+ textAt(sensorTr("HUMIDITY","WILGOTNOSC"),xx+20,y+12,2);
+ textAt(sensorValue(v.temp," C"),x+20,y+48,5);
+ textAt(sensorValue(v.humidity," %"),xx+20,y+48,5);
+ const int cw=(W-72)/4;const char* labels[]={sensorTr("DEW POINT","PUNKT ROSY"),sensorTr("ABS. HUMIDITY","WILG. BEZWZGL."),"VPD",sensorTr("VAPOR PRESS.","CISN. PARY")};
+ String vals[]={sensorValue(v.dew," C"),sensorValue(v.absolute," g/m3"),sensorValue(v.vpd," kPa",2),sensorValue(v.vapor," hPa")};
+ for(int i=0;i<4;i++){int left=24+i*(cw+8);d.drawRoundRect(left,310,cw,100,8,TFT_BLACK);textAt(labels[i],left+8,322,1);textAt(vals[i],left+8,354,2);}
+ String cal=String(sensorTr("Correction: ","Korekta: "))+String(sensorCorrection.temp,1)+" C / "+String(sensorCorrection.humidity,1)+" pp";
+ textAt(cal,44,425,2);
+ textAt(sensorTr("Every 60 s | Corrections in SETUP","Co 60 s | Korekty w USTAWIENIACH"),44,451,2);
 }
 static void meteoPausedScreen(){
  glyph(1,28,90);textAt("METEO",92,97,4);
@@ -2235,7 +2295,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.3 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2292,6 +2352,7 @@ static void collectFocus(){
   else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(faCanCreate()){add(faNew());add(faManage());}if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
  }
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
+ else if(page==5){add(sensorTab(0));add(sensorTab(1));}
  else if(page==4){
    for(int i=0;i<3;i++)add(radarTab(i));
    if(radarMode==0){for(int j=0;j<min(shownCount,6);j++)add({435,199+j*43,495,40});}
@@ -2339,8 +2400,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.2 | 180 deg":"v0.6.2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.2",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.3 | 180 deg":"v0.6.3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.3",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2409,6 +2470,7 @@ static void activateAt(int x,int y){
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
  else if(refreshRect().contains(x,y)){if(page==5){sensorRequested=true;}if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}if(page==readerPage){String p=readerPath;readerOpen(p);}draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
+ else if(page==5&&(sensorTab(0).contains(x,y)||sensorTab(1).contains(x,y))){sensorGraph=sensorTab(1).contains(x,y);focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
  else if(page==4&&radarTouch(x,y)){focus=-1;draw();}
@@ -2444,6 +2506,7 @@ void setup(){
     for(int i=0;i<3;i++)aprsWatch[i]=prefs.getString(("aw"+String(i)).c_str(),defaults[i]);
     String record=prefs.getString("setup_v1","");prefs.end();if(record.length())loadSetupRecord(record);
   }else{aprsCall="SP7UTO";aprsWatch[0]="SP7UTO-4";aprsWatch[1]="SP7UTO-7";aprsWatch[2]="SP7UTO-9";}
+  loadSensorCorrections();
   if(rotation!=1 && rotation!=3)rotation=3;
   M5.Display.setRotation(rotation);
   WiFi.mode(WIFI_STA);
@@ -2465,6 +2528,7 @@ void setup(){
   server.on("/sd-temp",HTTP_GET,storageTempConfirm);
   server.on("/sd-temp-delete",HTTP_POST,storageTempDelete);
   server.on("/language",HTTP_POST,saveLocale);
+  server.on("/sensor-calibration",HTTP_POST,saveSensorCorrections);
   aprsConfigLock=xSemaphoreCreateMutex();
   if(aprsConfigLock){xTaskCreate(aprsWorker,"aprs",12288,nullptr,1,nullptr);if(xTaskCreate(aprsHistoryWorker,"aprs-history",12288,nullptr,1,nullptr)!=pdPASS)aprsHistoryStatus=-7;}
   draw();
@@ -2496,7 +2560,7 @@ void loop(){
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
   if(!setupActive&&page==filesPage&&faMode>=2&&(!storageMounted||faEpoch!=sdAdminEpoch)&&faMode!=5){filesReset();focus=-1;draw();}
   if(!setupActive&&page==galleryPage&&galleryReady&&(!storageMounted||galleryEpoch!=sdAdminEpoch)){focus=-1;draw();}
-  if(!setupActive&&page==5&&sensorLocalPoll()){draw();}
+  if(!setupActive&&!rebootAt&&!sdUploadSeen&&!usbPutActive){if(sensorLocalPoll()&&page==5)draw();}
   if(!setupActive&&page==4){uint32_t elapsed=millis()-radarDrawAt;if(elapsed>=60000UL||(elapsed>=15000UL&&(radarRevision!=aprsRevision.load()||radarOnline!=aprsOnline.load()))){focus=-1;draw();}}
   if(!setupActive&&page==readerPage&&readerReady&&(!storageMounted||readerEpoch!=sdAdminEpoch)){focus=-1;draw();}
   if(page==readerPage&&readerReady&&!rebootAt&&!sdUploadSeen&&!usbPutActive){
