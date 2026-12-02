@@ -25,6 +25,11 @@
 #include "reader_auto.h"
 #include "power_policy.h"
 #include <esp32-hal-cpu.h>
+// Experimental clock changes are disabled in normal builds until device validation.
+#ifndef MP_EXPERIMENTAL_ECO_CPU
+#define MP_EXPERIMENTAL_ECO_CPU 0
+#endif
+static constexpr bool ecoCpuExperiment=MP_EXPERIMENTAL_ECO_CPU==1;
 
 Preferences prefs;
 WebServer server(80);
@@ -45,6 +50,7 @@ static void ecoCpuBusy(){
  else {ecoCpuFault=true;ecoCpuLow=getCpuFrequencyMhz()!=normalCpuMHz;Serial.println("MP_ECO_CPU_RESTORE_ERROR");}
 }
 static void ecoCpuIdle(bool eligible){
+ if(!ecoCpuExperiment)return;
  if(!eligible){if(ecoCpuLow)ecoCpuBusy();return;}
  if(ecoCpuFault||ecoCpuLow||normalCpuMHz<=80||!ecoClock.low(millis(),eligible))return;
  if(setCpuFrequencyMhz(80)&&getCpuFrequencyMhz()==80){ecoCpuLowSince=millis();ecoCpuLow=true;ecoCpuTransitions++;}
@@ -724,8 +730,8 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-eco2");
-    else if(!strcmp(line,"MP POWER INFO"))Serial.printf("MP_POWER_ECO=%u\nMP_CPU_NORMAL_MHZ=%lu\nMP_CPU_ACTUAL_MHZ=%lu\nMP_CPU_TRANSITIONS=%lu\nMP_CPU_LOW_TOTAL_MS=%llu\nMP_CPU_FAULT=%u\nMP_POWER_END=OK\n",unsigned(readerEco),(unsigned long)normalCpuMHz,(unsigned long)getCpuFrequencyMhz(),(unsigned long)ecoCpuTransitions,(unsigned long long)ecoCpuLowTotalMs,unsigned(ecoCpuFault));
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-eco3");
+    else if(!strcmp(line,"MP POWER INFO"))Serial.printf("MP_POWER_ECO=%u\nMP_CPU_EXPERIMENT_ENABLED=%u\nMP_CPU_NORMAL_MHZ=%lu\nMP_CPU_ACTUAL_MHZ=%lu\nMP_CPU_TRANSITIONS=%lu\nMP_CPU_LOW_TOTAL_MS=%llu\nMP_CPU_FAULT=%u\nMP_POWER_END=OK\n",unsigned(readerEco),unsigned(ecoCpuExperiment),(unsigned long)normalCpuMHz,(unsigned long)getCpuFrequencyMhz(),(unsigned long)ecoCpuTransitions,(unsigned long long)ecoCpuLowTotalMs,unsigned(ecoCpuFault));
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -2433,7 +2439,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.6-eco2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-eco3 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2546,8 +2552,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-eco2 | 180 deg":"v0.6.6-eco2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-eco2",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-eco3 | 180 deg":"v0.6.6-eco3 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-eco3",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
