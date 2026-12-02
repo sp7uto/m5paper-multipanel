@@ -6,6 +6,7 @@ on:
       - 'src/**'
       - 'tests/epub/**'
       - 'tests/reader/**'
+      - 'tests/power/**'
       - 'include/**'
       - 'scripts/gen_reader_fonts.py'
       - 'platformio.ini'
@@ -58,6 +59,10 @@ jobs:
         run: |
           g++ -std=c++11 -O2 -Wall -Wextra -Iinclude tests/reader/automatic.cpp -o /tmp/reader-automatic-test
           /tmp/reader-automatic-test
+      - name: Host pocket unlock sequence tests
+        run: |
+          g++ -std=c++11 -O2 -Wall -Wextra -Werror -Iinclude tests/power/pocket_unlock.cpp -o /tmp/pocket-unlock-test
+          /tmp/pocket-unlock-test
       - run: pio run -e m5paper
       - name: Package application and partition table
         run: |
