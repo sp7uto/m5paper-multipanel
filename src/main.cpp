@@ -1346,7 +1346,7 @@ static void galleryBackToFiles(){
 }
 static bool galleryTouch(int x,int y){
  if(!galleryFull&&galleryReady&&gallerySaverButton().contains(x,y)){
-  bool ok=storageMounted&&galleryEpoch==sdAdminEpoch&&saverStore("C"+galleryPath);
+  bool ok=storageMounted&&storageVerified&&galleryEpoch==sdAdminEpoch&&saverStore("C"+galleryPath);
   saverMessage=ok?"OK":"ERROR";return true;
  }
  if(galleryFull){galleryFull=false;galleryViewDirty=true;return true;}
@@ -1734,7 +1734,7 @@ static void readerSettingsScreen(){
   if(i==0||i==1||i==2||i==3||i==6){viewButton(readerSettingButton(i,0),"-");viewButton(readerSettingButton(i,1),"+");if(i==6)viewButton(readerSettingButton(i,2),readerPrefs.minutes?"MIN":"SEC");}
   else viewButton(readerSettingButton(i,0),readerPortrait?"OK":"CHANGE");
  }
- viewButton(readerSettingsDone(),"BACK");viewText("Auto paused in settings",W/5+24,H-96,max(50,W-W/5-230),30,true);
+ viewButton(readerSettingsDone(),"BACK");viewText(saverMessage=="IMAGE UNAVAILABLE"?(uiLang==UiLang::PL?"BRAK OKLADKI":"NO COVER"):saverMessage=="NO MEMORY"?(uiLang==UiLang::PL?"BRAK PAMIECI":"NO MEMORY"):"Auto paused in settings",W/5+24,H-96,max(50,W-W/5-230),30,true);
  if(readerReady)button(readerSaverPreviewButton(),uiLang==UiLang::PL?"PODGLAD":"SAVER PREVIEW");
 }
 static bool readerSettingsTouch(int x,int y){
@@ -2108,7 +2108,7 @@ static bool readerTouch(int x,int y){
  if(readerSettings)return readerSettingsTouch(x,y);
  for(int i=0;i<6;i++)if(readerControl(i).contains(x,y)){
   if(i==0)readerBackToFiles();
-  else if(readerReady){if(i==1)readerPrev();else if(i==2){readerSettings=true;readerSavePosition();}else if(i==3)readerToggleFull();else if(i==4)readerNext();else if(i==5){readerNavMode=1;readerSavePosition();}}
+  else if(readerReady){if(i==1)readerPrev();else if(i==2){saverMessage="";readerSettings=true;readerSavePosition();}else if(i==3)readerToggleFull();else if(i==4)readerNext();else if(i==5){readerNavMode=1;readerSavePosition();}}
   return true;
  }
  return readerPageTouch(x,y);
@@ -2154,7 +2154,7 @@ static bool saverRenderImage(M5Canvas& frame,const uint8_t* data,size_t n,unsign
  return ok;
 }
 static bool showSaverPreview(bool fromReader){
- if(setupActive||rebootAt||usbPutActive||sdUploadSeen||saverPreview)return false;
+ if(setupActive||rebootAt||usbPutActive||sdUploadSeen||saverPreview){saverMessage="BUSY";return false;}
  ecoCpuBusy();
  if(!fromReader&&saverRecord=="L"){saverMessage="LAST SCREEN";return false;}
  M5Canvas frame(&M5.Display);frame.setPsram(true);frame.setColorDepth(16);
