@@ -36,17 +36,18 @@ static bool radioSettingsError=false,wifiApplyError=false;
 static mp_power::IdleClock ecoClock;
 static uint32_t normalCpuMHz=0;
 static bool ecoCpuLow=false,ecoCpuFault=false;
-static uint32_t ecoCpuTransitions=0;
+static uint32_t ecoCpuTransitions=0,ecoCpuLowSince=0;
+static uint64_t ecoCpuLowTotalMs=0;
 static void ecoCpuBusy(){
  ecoClock.busy(millis());
  if(!ecoCpuLow)return;
- if(setCpuFrequencyMhz(normalCpuMHz)&&getCpuFrequencyMhz()==normalCpuMHz){ecoCpuLow=false;ecoCpuTransitions++;}
+ if(setCpuFrequencyMhz(normalCpuMHz)&&getCpuFrequencyMhz()==normalCpuMHz){ecoCpuLowTotalMs+=uint32_t(millis()-ecoCpuLowSince);ecoCpuLow=false;ecoCpuTransitions++;}
  else {ecoCpuFault=true;ecoCpuLow=getCpuFrequencyMhz()!=normalCpuMHz;Serial.println("MP_ECO_CPU_RESTORE_ERROR");}
 }
 static void ecoCpuIdle(bool eligible){
  if(!eligible){if(ecoCpuLow)ecoCpuBusy();return;}
  if(ecoCpuFault||ecoCpuLow||normalCpuMHz<=80||!ecoClock.low(millis(),eligible))return;
- if(setCpuFrequencyMhz(80)&&getCpuFrequencyMhz()==80){ecoCpuLow=true;ecoCpuTransitions++;}
+ if(setCpuFrequencyMhz(80)&&getCpuFrequencyMhz()==80){ecoCpuLowSince=millis();ecoCpuLow=true;ecoCpuTransitions++;}
  else {ecoCpuFault=true;ecoCpuLow=getCpuFrequencyMhz()!=normalCpuMHz;ecoCpuBusy();Serial.println("MP_ECO_CPU_LOW_ERROR");}
 }
 static bool radioSettingsSave(const mp_power::Policy& policy){
@@ -724,7 +725,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
     else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-eco2");
-    else if(!strcmp(line,"MP POWER INFO"))Serial.printf("MP_POWER_ECO=%u\nMP_CPU_NORMAL_MHZ=%lu\nMP_CPU_ACTUAL_MHZ=%lu\nMP_CPU_TRANSITIONS=%lu\nMP_CPU_FAULT=%u\nMP_POWER_END=OK\n",unsigned(readerEco),(unsigned long)normalCpuMHz,(unsigned long)getCpuFrequencyMhz(),(unsigned long)ecoCpuTransitions,unsigned(ecoCpuFault));
+    else if(!strcmp(line,"MP POWER INFO"))Serial.printf("MP_POWER_ECO=%u\nMP_CPU_NORMAL_MHZ=%lu\nMP_CPU_ACTUAL_MHZ=%lu\nMP_CPU_TRANSITIONS=%lu\nMP_CPU_LOW_TOTAL_MS=%llu\nMP_CPU_FAULT=%u\nMP_POWER_END=OK\n",unsigned(readerEco),(unsigned long)normalCpuMHz,(unsigned long)getCpuFrequencyMhz(),(unsigned long)ecoCpuTransitions,(unsigned long long)ecoCpuLowTotalMs,unsigned(ecoCpuFault));
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -2727,7 +2728,7 @@ void loop(){
     ecoCpuBusy();readerAutoLog("TURN");
     if(readerNext(true)){focus=-1;draw();}
     else{readerAuto.reset();readerAutoLog("NO_PROGRESS");}
-   }else if(eligible&&readerPrefs.indicator&&readerShownSeconds!=(readerRemaining()+4)/5*5){M5.Display.startWrite();readerCountdown();M5.Display.endWrite();}
+   }else if(eligible&&readerPrefs.indicator&&readerShownSeconds!=(readerRemaining()+4)/5*5){ecoCpuBusy();M5.Display.startWrite();readerCountdown();M5.Display.endWrite();}
   }
   if(!rebootAt&&!sdUploadSeen&&!usbPutActive&&!(page==galleryPage&&galleryFull)&&!(page==readerPage&&readerFull)){if(page==readerPage)readerClockPoll();else panelClockPoll();}
   ecoCpuIdle(readerEcoActive()&&readerReady&&!readerSettings&&!readerNavMode&&!rebootAt&&!sdUploadSeen&&!usbPutActive&&!Serial.available());
