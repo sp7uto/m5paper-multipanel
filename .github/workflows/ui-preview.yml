@@ -63,6 +63,10 @@ jobs:
         run: |
           g++ -std=c++11 -O2 -Wall -Wextra -Werror -Iinclude tests/power/pocket_unlock.cpp -o /tmp/pocket-unlock-test
           /tmp/pocket-unlock-test
+      - name: Host ECO and radio policy tests
+        run: |
+          g++ -std=c++11 -O2 -Wall -Wextra -Werror -Iinclude tests/power/policy.cpp -o /tmp/power-policy-test
+          /tmp/power-policy-test
       - run: pio run -e m5paper
       - name: Package application and partition table
         run: |
@@ -71,15 +75,15 @@ jobs:
           cp /usr/share/doc/fonts-dejavu-core/copyright dist/DEJAVU-LICENSE.txt
           cp /usr/share/doc/fonts-liberation/copyright dist/LIBERATION-LICENSE.txt
           cp /usr/share/doc/fonts-noto-core/copyright dist/NOTO-LICENSE.txt
-          cp .pio/build/m5paper/firmware.bin dist/multipanel-v0.6.6-rf1-app.bin
+          cp .pio/build/m5paper/firmware.bin dist/multipanel-v0.6.6-eco1-app.bin
           cp .pio/build/m5paper/partitions.bin dist/partitions.bin
           cd dist
           sha256sum *.bin > SHA256SUMS.txt
           cat SHA256SUMS.txt
           test "$(sha256sum partitions.bin | cut -d ' ' -f 1)" = bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce
-          python -c 'import pathlib,struct; b=pathlib.Path("multipanel-v0.6.6-rf1-app.bin").read_bytes(); assert b[0]==233 and struct.unpack_from("<H",b,12)[0]==0 and len(b)<=6553600'
+          python -c 'import pathlib,struct; b=pathlib.Path("multipanel-v0.6.6-eco1-app.bin").read_bytes(); assert b[0]==233 and struct.unpack_from("<H",b,12)[0]==0 and len(b)<=6553600'
       - uses: actions/upload-artifact@v6
         with:
-          name: m5paper-v0.6.6-rf1-app
+          name: m5paper-v0.6.6-eco1-app
           path: dist/
           if-no-files-found: error
