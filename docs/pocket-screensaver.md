@@ -26,3 +26,12 @@ User-approved behavior: sleep requested from READER uses the current book cover,
 - include/reader_epub.h: separate readCover() for EPUB3 manifest cover-image property and EPUB2 metadata name=cover. PNG and JPEG only; ZIP entry limit 512 KiB, existing exact length, CRC, safe local path and encryption checks. Binary extraction is explicit; default XML/text path still rejects NUL bytes. No external URL, image guessing, extraction to disk or cover parsing in normal reading path. Caller must still validate dimensions and decode using existing gallery pipeline. A cover may be unsupported without affecting reading.
 - New host fixtures: EPUB2/3 PNG success, absent, external, ambiguous, invalid, oversized, bad CRC, no cover, DRM. Ordinary reading must remain functional for cover errors.
 - Integration pending: GALLERY selection, NVS path, READER/NETWORK sleep command, screen buffer composition, display-completion check and restore/power latch. No actual sleep function enabled by these commits.
+
+## Implementation stage 2 – 0.6.6-saver1
+- GALLERY: select currently decoded image with SET SAVER / WYGASZACZ, confirm NVS readback. Verified mounted SD and unchanged epoch required. Stores path, not bitmap; original is never modified.
+- NETWORK > SCREENSAVER: selected custom path or explicit LAST SCREEN / BUILTIN options; PREVIEW. Selecting a new custom file in GALLERY replaces the previous selection. Choosing last/builtin clears the custom path; choose it again in GALLERY if needed.
+- READER > SET > SAVER PREVIEW: current EPUB cover, independent of system selection. TXT/no usable cover keeps settings view and reports fallback.
+- NVS multipanel/saver_v1: L (last, default), B (builtin), C plus absolute validated SD path. No migration of radio or reader settings.
+- Bounded PSRAM decode before changing EPD; reuse gallery limits and image dimensions checks; scale proportionally to current viewport. No power-off, no RF changes. Preview exits on new touch/physical button action, USB input or 15 s timeout; automatic reader timer resets on exit. This timeout applies to preview only, not future real sleep.
+- Existing transfers/setup/reboot block preview. During preview web servicing is briefly paused, max 15 s after frame rendering. Validate on hardware; no publishing stable.
+- Pending: persistent resume state, early boot unlock, reliable EPD completion and real power-off. CPU switching still disabled by default.
