@@ -153,11 +153,12 @@ static void worker(void* arg){
  vTaskDelete(nullptr);
 }
 static bool start(bool ble){
+ const uint32_t heap=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
  portENTER_CRITICAL(&mux);
  if(data.state==State::Scanning||data.state==State::RestartRequired){portEXIT_CRITICAL(&mux);return false;}
  uint32_t rev=data.revision+1;
  data=Snapshot{};data.ble=ble;data.state=State::Scanning;data.revision=rev;
- data.freeBefore=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+ data.freeBefore=heap;
  cancel.store(false);params.store(0);finished.store(0);
  portEXIT_CRITICAL(&mux);
  if(xTaskCreate(worker,"mp-bt",6144,ble?reinterpret_cast<void*>(1):nullptr,1,nullptr)!=pdPASS){
