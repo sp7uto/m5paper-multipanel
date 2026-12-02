@@ -26,4 +26,16 @@ int main(){
   assert(n.links==3&&n.link[0].target==n.entry[2].offset&&n.link[1].target==n.entry[0].offset&&n.link[2].target==n.entry[1].offset);
   free(r.navigation);free(r.data);printf("EPUB_NAV_%s=OK\n",name);
  }
+ for(auto name:{"cover3","cover2","cover-missing","cover-external","cover-duplicate","cover-invalid","cover-large","cover-crc","ok","drm"}){
+  std::ifstream f(std::string("epub-fixtures/")+name+".epub",std::ios::binary);assert(f);
+  Bytes b((std::istreambuf_iterator<char>(f)),{});mp_epub::IO io{&b,rd,malloc,free,inflateRaw,crc,yieldNow};
+  mp_epub::Buffer cover(io);auto format=mp_epub::readCover(io,b.size(),cover);
+  bool expected=std::string(name)=="cover3"||std::string(name)=="cover2";
+  if(expected){assert(format==mp_epub::CoverFormat::Png&&cover.n>=33&&memchr(cover.p,0,cover.n));}
+  else assert(format==mp_epub::CoverFormat::None);
+  auto r=mp_epub::read(io,b.size());
+  if(std::string(name)=="drm")assert(!r.data);else assert(r.data&&r.chapters==2);
+  free(r.data);free(r.navigation);
+  printf("EPUB_COVER_%s=OK\n",name);
+ }
 }
