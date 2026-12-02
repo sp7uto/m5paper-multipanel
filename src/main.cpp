@@ -2331,12 +2331,12 @@ static Rect networkBtButton(){return {W-260,96,220,38};}
 static Rect wifiPowerButton(){return {W-510,96,240,38};}
 static Rect btPowerButton(){return {W-260,140,220,38};}
 static const char* btPolicyLabel(){return btAllowed?btTr("BT: DISABLE","BT: WYLACZ"):btTr("BT: ENABLE","BT: WLACZ");}
-static const char* wifiPolicyLabel(){return wifiAllowed?btTr("Wi-Fi: OFF","Wi-Fi: WYLACZ"):wifiApplyError?btTr("Wi-Fi: RETRY OFF","Wi-Fi: PONOW WYL.") :btTr("Wi-Fi: ON","Wi-Fi: WLACZ");}
+static const char* wifiPolicyLabel(){return wifiApplyError?(wifiAllowed?btTr("Wi-Fi: RETRY ON","Wi-Fi: PONOW WL."):btTr("Wi-Fi: RETRY OFF","Wi-Fi: PONOW WYL.")):wifiAllowed?btTr("Wi-Fi: OFF","Wi-Fi: WYLACZ"):btTr("Wi-Fi: ON","Wi-Fi: WLACZ");}
 static const char* btActualLabel(){
  if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_IDLE&&esp_bluedroid_get_status()==ESP_BLUEDROID_STATUS_UNINITIALIZED)return btTr("RF OFF","RADIO WYL.");
  return btTr("RF ACTIVE / START-STOP","RADIO AKTYWNE / ZMIANA");
 }
-static Rect btButton(unsigned i){return {24+int(i)*230,132,218,40};}
+static Rect btButton(unsigned i){return {24+int(i)*225,132,210,40};}
 static Rect btPager(unsigned i){return {24+int(i)*230,410,218,36};}
 static void btScreen(){
  mp_bt::copy(btView);btUiRevision=btView.revision;
@@ -2550,7 +2550,7 @@ static bool prepareSetupPassword(){
 }
 static void startSetup(){
  if(setupActive)return;
- if(!wifiAllowed||wifiApplyError){page=3;focus=-1;draw();Serial.println("SETUP_WIFI_DISABLED");return;}
+ if(!wifiAllowed||wifiApplyError){page=3;networkBt=false;focus=-1;draw();Serial.println("SETUP_WIFI_DISABLED");return;}
  if(!prepareSetupPassword()){Serial.println("SETUP_PIN_NVS_ERROR");return;}
  if(WiFi.status()==WL_CONNECTED){
    setupAP=false;setupActive=true;setupStarted=millis();focus=-1;draw();return;
@@ -2615,7 +2615,7 @@ void setup(){
     wifiAllowed=(radios&1)!=0;btAllowed=(radios&2)!=0;
     String lang=prefs.getString("lang_v2","");if(!localeValid(lang))lang=prefs.getString("lang_v1","eiiiiiiii");mp_locale::expand(lang.c_str(),lang.length(),localeConfig);
     prefs.end();
-  }
+  }else{wifiAllowed=false;btAllowed=false;radioSettingsError=true;}
   if(prefs.begin("multipanel",true)){
     aprsCall=prefs.getString("ac","SP7UTO");
     aprsRadius=constrain(prefs.getUInt("ar",15),1U,100U);
