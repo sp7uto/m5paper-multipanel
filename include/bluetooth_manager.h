@@ -8,8 +8,8 @@
 #include <esp_gap_bt_api.h>
 #include <esp_heap_caps.h>
 
-// Keep the controller memory available on Arduino ESP32 2.x.
-extern "C" bool btInUse(void) { return true; }
+// Use the framework-provided btInUse(); do not define a competing symbol.
+// Controller lifecycle is managed by btStart()/btStop().
 
 namespace mp_bt {
 constexpr unsigned Limit=32;
