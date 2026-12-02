@@ -21,3 +21,11 @@ CPU frequency changes, SD power management, UI polling changes, Light Sleep and 
 - Confirm RF off and absent background Wi-Fi traffic; both stay off when leaving ECO.
 - Confirm clock redraw and sensor polling are suppressed while reading and restored upon exit.
 - Compare measured current and page-turn responsiveness with ECO off/on under otherwise identical conditions.
+
+## ECO2 – CPU and background work / CPU i zadania tla
+
+PL: 0.6.6-eco2 zapisuje normalne taktowanie po M5.begin. Po 2 s bezczynnosci gotowego czytnika z aktywnym ECO i faktycznie wylaczonymi radiami, poza ustawieniami/nawigacja, obniza CPU do 80 MHz. Normalny zegar przywracany przed obsluga wejscia, renderowaniem, zapisem pozycji i ustawien, automatycznym przewracaniem, USB i zmiana polityki radiowej. Zachowano 30 ms odstep petli UI. Nie zmieniano zegara ponizej 80 MHz ani nie wlaczano light sleep. Przy bledzie zmiany zegara blokujemy kolejne obnizanie i zglaszamy blad przez Serial. W ECO w czytniku automatyczne odswiezanie cache APRS zostaje wstrzymane (reczne polecenie USB nadal dziala); wraca po wyjsciu z czytnika. Nie kasujemy cache ani nie zmieniamy sposobu zapisu ksiazek.
+
+EN: eco2 reduces CPU to 80 MHz after two seconds of eligible reader idle; restores original boot frequency on activity, before rendering, storage, auto page turns, USB and radio policy changes. Preserves UI polling cadence. Pauses automatic APRS cache maintenance while reading in ECO. No light sleep, SD rail changes or claims of measured savings.
+
+USB command: MP POWER INFO reports normal/current MHz, transition count, cumulative milliseconds at low clock, fault flag. Serial input restores normal clock before processing; reported actual MHz is therefore the active service frequency, not proof of idle clock. Counters are session-only. Hardware acceptance: compare current at same screen, RF off, ECO off/on; verify original clock restored, page rendering latency, SD/PSRAM, USB, auto pagination, sensor and network recovery; no spontaneous reboot. Test clock failure fallback. No stable release or WebFlasher changes.
