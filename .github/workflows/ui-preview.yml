@@ -67,6 +67,10 @@ jobs:
         run: |
           g++ -std=c++11 -O2 -Wall -Wextra -Werror -Iinclude tests/power/policy.cpp -o /tmp/power-policy-test
           /tmp/power-policy-test
+      - name: Host context screensaver and shutdown policy tests
+        run: |
+          g++ -std=c++11 -O2 -Wall -Wextra -Werror -Iinclude tests/power/screensaver.cpp -o /tmp/screensaver-policy-test
+          /tmp/screensaver-policy-test
       - run: pio run -e m5paper
       - name: Package application and partition table
         run: |
