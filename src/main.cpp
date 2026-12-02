@@ -29,6 +29,14 @@ WebServer server(80);
 String ssid, password;
 bool connected = false;
 bool serverStarted = false;
+static bool wifiAllowed=true,btAllowed=false;
+static bool radioSettingsError=false,wifiApplyError=false;
+static bool radioSettingsSave(bool wifi,bool bt){
+ if(!prefs.begin("multipanel",false))return false;
+ const uint8_t value=(wifi?1:0)|(bt?2:0);
+ bool ok=prefs.putUChar("radio_v1",value)==1&&prefs.getUChar("radio_v1",255)==value;
+ prefs.end();return ok;
+}
 unsigned page = 0;
 uint8_t rotation = 3;
 bool rotationSaved = true;
@@ -697,7 +705,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-bt1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-rf1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -2290,20 +2298,53 @@ static void meteoPausedScreen(){
  textAt(sensorTr("Ambient readings: SENSOR","Pomiary otoczenia: CZUJNIKI"),44,265,2);
 }
 
+// Radio policy is persisted before applying it. BT ON means permitted on demand.
+static bool applyWifiPolicy(){
+ if(!wifiAllowed){
+  aprsPause=true;aprsOnline=false;aprsRefresh=true;aprsGeneration.fetch_add(1);aprsRevision.fetch_add(1);
+  if(serverStarted){server.stop();serverStarted=false;}
+  WiFi.setAutoReconnect(false);
+  if(WiFi.getMode()!=WIFI_OFF)WiFi.disconnect(false,false);
+  bool ok=WiFi.mode(WIFI_OFF)&&WiFi.getMode()==WIFI_OFF;
+  connected=false;return ok;
+ }
+ if(!WiFi.mode(WIFI_STA)){aprsPause=true;connected=false;return false;}
+ WiFi.setAutoReconnect(true);
+ if(ssid.length())WiFi.begin(ssid.c_str(),password.c_str());
+ aprsPause=false;aprsRefresh=true;
+ connected=WiFi.status()==WL_CONNECTED;return true;
+}
+static void changeRadioPolicy(bool wifi,bool bt){
+ if(setupActive||rebootAt||usbPutActive||sdUploadSeen){radioSettingsError=true;return;}
+ if(!radioSettingsSave(wifi,bt)){radioSettingsError=true;return;}
+ radioSettingsError=false;
+ if(btAllowed!=bt){btAllowed=bt;if(!btAllowed)mp_bt::stop();}
+ if(wifiAllowed!=wifi||wifiApplyError){wifiAllowed=wifi;wifiApplyError=!applyWifiPolicy();}
+ Serial.printf("MP_RADIO_POLICY wifi=%u bt=%u wifi_mode=%d wifi_error=%d\n",unsigned(wifiAllowed),unsigned(btAllowed),int(WiFi.getMode()),int(wifiApplyError));
+}
 static bool networkBt=false;
 static unsigned btOffset=0;
 static uint32_t btUiRevision=0;
 static mp_bt::Snapshot btView;
 static const char* btTr(const char* en,const char* pl){return uiLang==UiLang::PL?pl:en;}
 static Rect networkBtButton(){return {W-260,96,220,38};}
+static Rect wifiPowerButton(){return {W-510,96,240,38};}
+static Rect btPowerButton(){return {W-260,140,220,38};}
+static const char* btPolicyLabel(){return btAllowed?btTr("BT: DISABLE","BT: WYLACZ"):btTr("BT: ENABLE","BT: WLACZ");}
+static const char* wifiPolicyLabel(){return wifiAllowed?btTr("Wi-Fi: OFF","Wi-Fi: WYLACZ"):wifiApplyError?btTr("Wi-Fi: RETRY OFF","Wi-Fi: PONOW WYL.") :btTr("Wi-Fi: ON","Wi-Fi: WLACZ");}
+static const char* btActualLabel(){
+ if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_IDLE&&esp_bluedroid_get_status()==ESP_BLUEDROID_STATUS_UNINITIALIZED)return btTr("RF OFF","RADIO WYL.");
+ return btTr("RF ACTIVE / START-STOP","RADIO AKTYWNE / ZMIANA");
+}
 static Rect btButton(unsigned i){return {24+int(i)*230,132,218,40};}
 static Rect btPager(unsigned i){return {24+int(i)*230,410,218,36};}
 static void btScreen(){
  mp_bt::copy(btView);btUiRevision=btView.revision;
  textAt("NETWORK / BLUETOOTH",24,87,3);
  button(networkBtButton(),"Wi-Fi");
- button(btButton(0),btTr("SCAN BLE","SKANUJ BLE"));
- button(btButton(1),btTr("SCAN CLASSIC","SKANUJ CLASSIC"));
+ button(btPowerButton(),btPolicyLabel());
+ if(btAllowed){button(btButton(0),btTr("SCAN BLE","SKANUJ BLE"));button(btButton(1),btTr("SCAN CLASSIC","SKANUJ CLASSIC"));}
+ else textAt(btTr("BT disabled","BT wylaczony"),24,145,2);
  button(btButton(2),btTr("STOP / OFF","STOP / WYL."));
  const char* state="";
  switch(btView.state){
@@ -2330,15 +2371,17 @@ static void btScreen(){
   if(btOffset)button(btPager(0),btTr("PREV","WSTECZ"));
   if(btOffset+6<btView.count)button(btPager(1),btTr("NEXT","DALEJ"));
   if(btView.freeBefore)textAt("RAM "+String(btView.freeBefore/1024)+" / "+String(btView.freeAfter/1024)+" KiB",500,419,2);
- }else textAt(btTr("Wi-Fi remains enabled. Results after scan.","Wi-Fi pozostaje wlaczone. Wyniki po skanie."),24,245,2);
+ }else textAt(btTr("Results after scan. Wi-Fi policy unchanged.","Wyniki po skanie. Stan Wi-Fi bez zmian."),24,245,2);
+ if(radioSettingsError)textAt(btTr("Settings save failed","Blad zapisu ustawien"),24,395,2);
 }
 static bool btTouch(int x,int y){
  if(networkBtButton().contains(x,y)){
   if(networkBt)mp_bt::stop();
   networkBt=!networkBt;return true;
  }
- if(!networkBt)return false;
- if(btButton(0).contains(x,y)||btButton(1).contains(x,y)){
+ if(btPowerButton().contains(x,y)){changeRadioPolicy(wifiAllowed,!btAllowed);return true;}
+ if(!networkBt){if(wifiPowerButton().contains(x,y)){changeRadioPolicy(wifiApplyError?wifiAllowed:!wifiAllowed,btAllowed);return true;}return false;}
+ if(btAllowed&&(btButton(0).contains(x,y)||btButton(1).contains(x,y))){
   if(mp_bt::start(btButton(0).contains(x,y)))btOffset=0;
   return true;
  }
@@ -2361,7 +2404,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.6-bt1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-rf1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2371,10 +2414,13 @@ void drawDetail(unsigned i){
     if(connected)textAt("http://"+WiFi.localIP().toString()+"/",280,429,2);
   }else if(i==2){
     button(networkBtButton(),"BLUETOOTH");
-    infoRow(195,"Wi-Fi",connected?tr("Connected"):tr("Offline"));
+    button(wifiPowerButton(),wifiPolicyLabel());button(btPowerButton(),btPolicyLabel());
+    infoRow(195,"Wi-Fi",wifiApplyError?btTr("ERROR / RETRY","BLAD / PONOW"):!wifiAllowed?btTr("RF OFF","RADIO WYL."):connected?tr("Connected"):tr("Offline"));
     infoRow(250,"IPv4",connected?WiFi.localIP().toString():"N/A");
     infoRow(305,"RSSI",connected?String(WiFi.RSSI())+" dBm":"N/A");
     infoRow(360,"SSID",connected?WiFi.SSID():tr("Not connected"));
+    textAt(String("BT: ")+(btAllowed?btTr("ON DEMAND","NA ZADANIE"):btTr("DISABLED","ZABLOKOWANY"))+" | "+btActualLabel(),44,410,2);
+    if(radioSettingsError)textAt(btTr("Settings save failed","Blad zapisu ustawien"),44,439,2);
   }else if(i==7){
     int level=M5.Power.getBatteryLevel();
     infoRow(195,tr("Battery level"),battery());
@@ -2418,7 +2464,7 @@ static void collectFocus(){
   else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});if(galleryFormat(filesSelected.name)||readerSupported(filesSelected.name))add(galleryOpenButton());}
   else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(faCanCreate()){add(faNew());add(faManage());}if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
  }
- else if(page==3){add(networkBtButton());if(networkBt){for(unsigned i=0;i<3;i++)add(btButton(i));if(btView.state!=mp_bt::State::Scanning){if(btOffset)add(btPager(0));if(btOffset+6<btView.count)add(btPager(1));}}}
+ else if(page==3){add(networkBtButton());add(btPowerButton());if(networkBt){if(btAllowed){add(btButton(0));add(btButton(1));}add(btButton(2));if(btView.state!=mp_bt::State::Scanning){if(btOffset)add(btPager(0));if(btOffset+6<btView.count)add(btPager(1));}}else add(wifiPowerButton());}
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
  else if(page==5){add(sensorTab(0));add(sensorTab(1));}
  else if(page==4){
@@ -2469,8 +2515,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-bt1 | 180 deg":"v0.6.6-bt1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-bt1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-rf1 | 180 deg":"v0.6.6-rf1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-rf1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2504,6 +2550,7 @@ static bool prepareSetupPassword(){
 }
 static void startSetup(){
  if(setupActive)return;
+ if(!wifiAllowed||wifiApplyError){page=3;focus=-1;draw();Serial.println("SETUP_WIFI_DISABLED");return;}
  if(!prepareSetupPassword()){Serial.println("SETUP_PIN_NVS_ERROR");return;}
  if(WiFi.status()==WL_CONNECTED){
    setupAP=false;setupActive=true;setupStarted=millis();focus=-1;draw();return;
@@ -2564,6 +2611,8 @@ void setup(){
   if(prefs.begin("multipanel",true)){
     ssid=prefs.getString("ssid",""); password=prefs.getString("password","");
     rotation=prefs.getUChar("rotation",3);
+    uint8_t radios=prefs.getUChar("radio_v1",1);if(radios>3)radios=0;
+    wifiAllowed=(radios&1)!=0;btAllowed=(radios&2)!=0;
     String lang=prefs.getString("lang_v2","");if(!localeValid(lang))lang=prefs.getString("lang_v1","eiiiiiiii");mp_locale::expand(lang.c_str(),lang.length(),localeConfig);
     prefs.end();
   }
@@ -2579,9 +2628,8 @@ void setup(){
   loadSensorCorrections();
   if(rotation!=1 && rotation!=3)rotation=3;
   M5.Display.setRotation(rotation);
-  WiFi.mode(WIFI_STA);
-  if(ssid.length())WiFi.begin(ssid.c_str(),password.c_str());
-  connected=WiFi.status()==WL_CONNECTED;
+  WiFi.persistent(false);
+  wifiApplyError=!applyWifiPolicy();
   prepareSetupPassword();newSetupNonce();
   server.on("/",HTTP_GET,setupForm);
   server.on("/save",HTTP_POST,saveSetup);
@@ -2611,14 +2659,14 @@ void loop(){
   if(!rebootAt&&!setupActive)cacheService();
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
   if(setupAP&&setupActive){sdHandleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
-  else {
+  else if(wifiAllowed&&!wifiApplyError) {
     bool now=WiFi.status()==WL_CONNECTED;
     if(now!=connected){connected=now;draw();}
     if(connected){if(!serverStarted){server.begin();serverStarted=true;}sdHandleClient();}
     else if(setupActive&&!setupAP){setupActive=false;page=1;focus=-1;draw();}
   }
   if(localeRedraw){localeRedraw=false;focus=-1;draw();}
-  if(!setupActive&&page==3&&networkBt&&btUiRevision!=mp_bt::revision()){focus=-1;draw();}
+  if(!setupActive&&page==3&&btUiRevision!=mp_bt::revision()){btUiRevision=mp_bt::revision();focus=-1;draw();}
   static uint32_t bStart=0;static bool bDown=false,bLong=false;
   if(M5.BtnB.wasPressed()){bStart=millis();bDown=true;bLong=false;}
   if(bDown&&M5.BtnB.isPressed()&&!bLong&&millis()-bStart>=800){bLong=true;if(setupActive){if(!rebootAt)stopSetup();}else{page=0;focus=-1;draw();}}
