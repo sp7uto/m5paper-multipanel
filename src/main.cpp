@@ -21,6 +21,7 @@
 #include "reader_label.h"
 #include "reader_ui.h"
 #include "reader_tools.h"
+#include "bluetooth_manager.h"
 #include "reader_auto.h"
 
 Preferences prefs;
@@ -696,7 +697,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.5");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-bt1");
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -2288,7 +2289,69 @@ static void meteoPausedScreen(){
  textAt(sensorTr("Weather service paused","Pobieranie pogody wstrzymane"),44,205,3);
  textAt(sensorTr("Ambient readings: SENSOR","Pomiary otoczenia: CZUJNIKI"),44,265,2);
 }
+
+static bool networkBt=false;
+static unsigned btOffset=0;
+static uint32_t btUiRevision=0;
+static mp_bt::Snapshot btView;
+static const char* btTr(const char* en,const char* pl){return uiLang==UiLang::PL?pl:en;}
+static Rect networkBtButton(){return {W-260,96,220,38};}
+static Rect btButton(unsigned i){return {24+int(i)*230,132,218,40};}
+static Rect btPager(unsigned i){return {24+int(i)*230,410,218,36};}
+static void btScreen(){
+ mp_bt::copy(btView);btUiRevision=btView.revision;
+ textAt("NETWORK / BLUETOOTH",24,87,3);
+ button(networkBtButton(),"Wi-Fi");
+ button(btButton(0),btTr("SCAN BLE","SKANUJ BLE"));
+ button(btButton(1),btTr("SCAN CLASSIC","SKANUJ CLASSIC"));
+ button(btButton(2),btTr("STOP / OFF","STOP / WYL."));
+ const char* state="";
+ switch(btView.state){
+  case mp_bt::State::Idle:state=btTr("OFF","WYL.");break;
+  case mp_bt::State::Scanning:state=btTr("SCAN / STOPPING","SKAN / ZATRZYMYWANIE");break;
+  case mp_bt::State::Done:state=btTr("DONE / OFF","GOTOWE / WYL.");break;
+  case mp_bt::State::Cancelled:state=btTr("CANCELLED / OFF","ANULOWANO / WYL.");break;
+  case mp_bt::State::Error:state=btTr("ERROR","BLAD");break;
+  case mp_bt::State::RestartRequired:state=btTr("RESTART REQUIRED","WYMAGANY RESTART");break;
+ }
+ textAt(String(btView.ble?"BLE | ":"CLASSIC | ")+state+" | "+String(btView.count)+(btView.full?"+":"")+
+  (btView.error?" | ERR "+String(btView.error):String("")),24,183,2);
+ if(btView.state!=mp_bt::State::Scanning){
+  if(btOffset>=btView.count)btOffset=0;
+  for(unsigned i=0;i<6&&btOffset+i<btView.count;i++){
+   const auto& d=btView.devices[btOffset+i];
+   char addr[18];snprintf(addr,sizeof(addr),"%02X:%02X:%02X:%02X:%02X:%02X",d.addr[0],d.addr[1],d.addr[2],d.addr[3],d.addr[4],d.addr[5]);
+   int y=215+int(i)*30;
+   textAt(d.name[0]?d.name:btTr("(unnamed)","(bez nazwy)"),24,y,2);
+   textAt(addr,450,y,2);
+   textAt(d.rssi==-127?String("RSSI N/A"):String(d.rssi)+" dBm",735,y,2);
+   M5.Display.drawFastHLine(24,y+23,W-48,TFT_BLACK);
+  }
+  if(btOffset)button(btPager(0),btTr("PREV","WSTECZ"));
+  if(btOffset+6<btView.count)button(btPager(1),btTr("NEXT","DALEJ"));
+  if(btView.freeBefore)textAt("RAM "+String(btView.freeBefore/1024)+" / "+String(btView.freeAfter/1024)+" KiB",500,419,2);
+ }else textAt(btTr("Wi-Fi remains enabled. Results after scan.","Wi-Fi pozostaje wlaczone. Wyniki po skanie."),24,245,2);
+}
+static bool btTouch(int x,int y){
+ if(networkBtButton().contains(x,y)){
+  if(networkBt)mp_bt::stop();
+  networkBt=!networkBt;return true;
+ }
+ if(!networkBt)return false;
+ if(btButton(0).contains(x,y)||btButton(1).contains(x,y)){
+  if(mp_bt::start(btButton(0).contains(x,y)))btOffset=0;
+  return true;
+ }
+ if(btButton(2).contains(x,y)){mp_bt::stop();return true;}
+ if(btView.state!=mp_bt::State::Scanning){
+  if(btPager(0).contains(x,y)&&btOffset){btOffset-=6;return true;}
+  if(btPager(1).contains(x,y)&&btOffset+6<btView.count){btOffset+=6;return true;}
+ }
+ return false;
+}
+
 void drawDetail(unsigned i){
+  if(i==2&&networkBt){btScreen();return;}
   if(i==1){meteoPausedScreen();return;}
   if(i==4){sensorScreen();return;}
   if(i==3){radarScreen();return;}
@@ -2298,7 +2361,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.5 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-bt1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2307,6 +2370,7 @@ void drawDetail(unsigned i){
     button(sdLifecycleRect(),storageMounted?(uiLang==UiLang::PL?"ODMONTUJ SD":"UNMOUNT SD"):(uiLang==UiLang::PL?"ZAMONTUJ SD":"MOUNT SD"));
     if(connected)textAt("http://"+WiFi.localIP().toString()+"/",280,429,2);
   }else if(i==2){
+    button(networkBtButton(),"BLUETOOTH");
     infoRow(195,"Wi-Fi",connected?tr("Connected"):tr("Offline"));
     infoRow(250,"IPv4",connected?WiFi.localIP().toString():"N/A");
     infoRow(305,"RSSI",connected?String(WiFi.RSSI())+" dBm":"N/A");
@@ -2354,6 +2418,7 @@ static void collectFocus(){
   else if(filesDetail){add(filesDetailBack());if(faAllowed(sdJoin(filesPath,filesSelected.name)))add({240,420,210,36});if(galleryFormat(filesSelected.name)||readerSupported(filesSelected.name))add(galleryOpenButton());}
   else if(storageMounted){if(filesPath!="/")add(filesUp());add(filesSortButton());if(faCanCreate()){add(faNew());add(faManage());}if(filesPrev)add(filesBackPage());if(filesMore)add(filesNextPage());for(unsigned i=0;i<filesCount;i++)add(filesRow(i));}
  }
+ else if(page==3){add(networkBtButton());if(networkBt){for(unsigned i=0;i<3;i++)add(btButton(i));if(btView.state!=mp_bt::State::Scanning){if(btOffset)add(btPager(0));if(btOffset+6<btView.count)add(btPager(1));}}}
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
  else if(page==5){add(sensorTab(0));add(sensorTab(1));}
  else if(page==4){
@@ -2382,6 +2447,7 @@ static void drawSetup(){
  }
 }
 void draw(){
+  if((page!=3||setupActive)&&networkBt){mp_bt::stop();networkBt=false;}
   auto& d=M5.Display;
   uint8_t wanted=(!setupActive&&page==readerPage)?readerDisplayRotation():rotation;
   if(d.getRotation()!=wanted)d.setRotation(wanted);
@@ -2403,8 +2469,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.5 | 180 deg":"v0.6.5 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.5",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-bt1 | 180 deg":"v0.6.6-bt1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-bt1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2473,6 +2539,7 @@ static void activateAt(int x,int y){
  if(rotateRect().contains(x,y)){focus=-1;rotatePanel();}
  else if(refreshRect().contains(x,y)){if(page==5){sensorRequested=true;}if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}if(page==readerPage){String p=readerPath;readerOpen(p);}draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
+ else if(page==3&&btTouch(x,y)){focus=-1;draw();}
  else if(page==5&&(sensorTab(0).contains(x,y)||sensorTab(1).contains(x,y))){sensorGraph=sensorTab(1).contains(x,y);focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
@@ -2551,6 +2618,7 @@ void loop(){
     else if(setupActive&&!setupAP){setupActive=false;page=1;focus=-1;draw();}
   }
   if(localeRedraw){localeRedraw=false;focus=-1;draw();}
+  if(!setupActive&&page==3&&networkBt&&btUiRevision!=mp_bt::revision()){focus=-1;draw();}
   static uint32_t bStart=0;static bool bDown=false,bLong=false;
   if(M5.BtnB.wasPressed()){bStart=millis();bDown=true;bLong=false;}
   if(bDown&&M5.BtnB.isPressed()&&!bLong&&millis()-bStart>=800){bLong=true;if(setupActive){if(!rebootAt)stopSetup();}else{page=0;focus=-1;draw();}}
