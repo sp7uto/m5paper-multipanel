@@ -62,3 +62,28 @@ with_flags("epub2-original.epub","flag-strong-encryption.epub",0x0856)
 with_flags("bad-crc.epub","flags-bad-crc.epub",0x0816)
 # EPUB2 NCX navigation must still work with the same ZIP compatibility flags.
 with_flags("ncx.epub","ncx-flags0816.epub",0x0816)
+
+# Cover fixtures use a genuine 1x1 PNG with binary NULs.
+import zlib
+def chunk(kind, payload):
+    return struct.pack(">I",len(payload))+kind+payload+struct.pack(">I",zlib.crc32(kind+payload)&0xffffffff)
+png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,0,0,0,0))+chunk(b"IDAT",zlib.compress(b"\0\x80"))+chunk(b"IEND",b"")
+for name in ("cover3","cover2","cover-missing","cover-external","cover-duplicate","cover-invalid","cover-large","cover-crc"):
+    href="https://example.org/cover.png" if name=="cover-external" else "Images/cover.png"
+    props="" if name=="cover2" else ' properties="cover-image"'
+    item='<item id="cover" href="'+href+'" media-type="image/png"'+props+'/>'
+    if name=="cover-duplicate":item+='<item id="other" href="Images/cover.png" media-type="image/png" properties="cover-image"/>'
+    package=opf.replace("</manifest>",item+"</manifest>")
+    if name=="cover2":package=package.replace("<manifest>",'<metadata><meta name="cover" content="cover"/></metadata><manifest>').replace('version="3.0"','version="2.0"')
+    with zipfile.ZipFile(root/(name+".epub"),"w",compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("mimetype","application/epub+zip",compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml",container)
+        z.writestr("OEBPS/package.opf",package)
+        z.writestr("OEBPS/Text/a chapter.xhtml",first)
+        z.writestr("OEBPS/Text/b.xhtml",second)
+        if name!="cover-missing":z.writestr("OEBPS/Images/cover.png",b"not an image" if name=="cover-invalid" else png+b"x"*524288 if name=="cover-large" else png,compress_type=zipfile.ZIP_STORED)
+    if name=="cover-crc":
+        file=root/(name+".epub")
+        data=bytearray(file.read_bytes())
+        at=data.index(png);data[at+20]^=1
+        file.write_bytes(data)
