@@ -129,6 +129,7 @@ static void aprsWorker(void*){
   if(!client.connected()){
    aprsOnline=false;if(last&&millis()-last<15000){vTaskDelay(pdMS_TO_TICKS(500));continue;}last=millis();
    if(client.connect("euro.aprs2.net",14580,4000)){
+    if(aprsPause.load()){client.stop();aprsOnline=false;continue;}
     xSemaphoreTake(aprsConfigLock,portMAX_DELAY);
     String login="user "+aprsCall+" pass -1 vers MultiPanel 0.5.3.4 filter r/"+String(aprsLat,6)+"/"+String(aprsLon,6)+"/"+String(aprsRadius,0);
     String buddies;for(int i=0;i<3;i++)if(aprsWatch[i].length())buddies+="/"+aprsWatch[i];
@@ -138,9 +139,9 @@ static void aprsWorker(void*){
    }
   }
   int budget=2048;
-  while(client.available()&&budget--){
+  while(!aprsPause.load()&&client.available()&&budget--){
    char c=client.read();if(c=='\n'){
-    if(!overflow){if(buffer.startsWith("#")&&buffer.indexOf("logresp")>=0)aprsOnline=buffer.indexOf("unverified")>=0||buffer.indexOf("verified")>=0;else if(!buffer.startsWith("#")){xSemaphoreTake(aprsConfigLock,portMAX_DELAY);if(!aprsRefresh.load())aprsPacket(buffer);xSemaphoreGive(aprsConfigLock);}}
+    if(!overflow){if(buffer.startsWith("#")&&buffer.indexOf("logresp")>=0)aprsOnline=buffer.indexOf("unverified")>=0||buffer.indexOf("verified")>=0;else if(!buffer.startsWith("#")){xSemaphoreTake(aprsConfigLock,portMAX_DELAY);if(!aprsPause.load()&&!aprsRefresh.load())aprsPacket(buffer);xSemaphoreGive(aprsConfigLock);}}
     buffer="";overflow=false;
    }else if(c!='\r'){if(buffer.length()<512&&!overflow)buffer+=c;else overflow=true;}
   }
