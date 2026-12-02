@@ -17,5 +17,15 @@ int main(){
  assert(!e.quietReader(true,true,true));
  assert(!e.quietReader(true,false,false));
  assert(!off.quietReader(true,false,true));
+ mp_power::IdleClock clock;
+ clock.busy(100);
+ assert(!clock.low(2099,true));
+ assert(clock.low(2100,true));
+ assert(!clock.low(2100,false));
+ clock.busy(2100);
+ assert(!clock.low(2101,true));
+ clock.busy(UINT32_MAX-999);
+ assert(!clock.low(999,true));
+ assert(clock.low(1000,true));
  puts("POWER_POLICY_TESTS=OK");
 }
