@@ -24,6 +24,7 @@
 #include "bluetooth_manager.h"
 #include "reader_auto.h"
 #include "power_policy.h"
+#include <esp32-hal-cpu.h>
 
 Preferences prefs;
 WebServer server(80);
@@ -32,6 +33,22 @@ bool connected = false;
 bool serverStarted = false;
 static bool wifiAllowed=true,btAllowed=false,readerEco=false;
 static bool radioSettingsError=false,wifiApplyError=false;
+static mp_power::IdleClock ecoClock;
+static uint32_t normalCpuMHz=0;
+static bool ecoCpuLow=false,ecoCpuFault=false;
+static uint32_t ecoCpuTransitions=0;
+static void ecoCpuBusy(){
+ ecoClock.busy(millis());
+ if(!ecoCpuLow)return;
+ if(setCpuFrequencyMhz(normalCpuMHz)&&getCpuFrequencyMhz()==normalCpuMHz){ecoCpuLow=false;ecoCpuTransitions++;}
+ else {ecoCpuFault=true;ecoCpuLow=getCpuFrequencyMhz()!=normalCpuMHz;Serial.println("MP_ECO_CPU_RESTORE_ERROR");}
+}
+static void ecoCpuIdle(bool eligible){
+ if(!eligible){if(ecoCpuLow)ecoCpuBusy();return;}
+ if(ecoCpuFault||ecoCpuLow||normalCpuMHz<=80||!ecoClock.low(millis(),eligible))return;
+ if(setCpuFrequencyMhz(80)&&getCpuFrequencyMhz()==80){ecoCpuLow=true;ecoCpuTransitions++;}
+ else {ecoCpuFault=true;ecoCpuLow=getCpuFrequencyMhz()!=normalCpuMHz;ecoCpuBusy();Serial.println("MP_ECO_CPU_LOW_ERROR");}
+}
 static bool radioSettingsSave(const mp_power::Policy& policy){
  if(!prefs.begin("multipanel",false))return false;
  const uint8_t value=policy.encode();
@@ -706,7 +723,8 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-eco1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-eco2");
+    else if(!strcmp(line,"MP POWER INFO"))Serial.printf("MP_POWER_ECO=%u\nMP_CPU_NORMAL_MHZ=%lu\nMP_CPU_ACTUAL_MHZ=%lu\nMP_CPU_TRANSITIONS=%lu\nMP_CPU_FAULT=%u\nMP_POWER_END=OK\n",unsigned(readerEco),(unsigned long)normalCpuMHz,(unsigned long)getCpuFrequencyMhz(),(unsigned long)ecoCpuTransitions,unsigned(ecoCpuFault));
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -2320,6 +2338,7 @@ static bool applyWifiPolicy(){
  connected=WiFi.status()==WL_CONNECTED;return true;
 }
 static void changePowerPolicy(const mp_power::Policy& policy){
+ ecoCpuBusy();
  if(setupActive||rebootAt||usbPutActive||sdUploadSeen){radioSettingsError=true;return;}
  if(!radioSettingsSave(policy)){radioSettingsError=true;return;}
  radioSettingsError=false;readerEco=policy.eco;
@@ -2413,7 +2432,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.6-eco1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-eco2 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2503,6 +2522,7 @@ static void drawSetup(){
  }
 }
 void draw(){
+  ecoCpuBusy();
   if((page!=3||setupActive)&&networkBt){mp_bt::stop();networkBt=false;}
   auto& d=M5.Display;
   uint8_t wanted=(!setupActive&&page==readerPage)?readerDisplayRotation():rotation;
@@ -2525,8 +2545,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-eco1 | 180 deg":"v0.6.6-eco1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-eco1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-eco2 | 180 deg":"v0.6.6-eco2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-eco2",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2615,6 +2635,7 @@ void setup(){
   Serial.printf("MP_BOOT_RESET_REASON=%d\n",int(esp_reset_reason()));
   auto cfg=M5.config();
   M5.begin(cfg);
+  normalCpuMHz=getCpuFrequencyMhz();ecoClock.busy(millis());
   storageInit();
   Serial.println("SD_STATUS="+storageStatus);
   M5.Display.setEpdMode(epd_mode_t::epd_quality);
@@ -2663,10 +2684,12 @@ void setup(){
   Serial.printf("MULTIPANEL_UI_READY width=%d height=%d\n",W,H);
 }
 void loop(){
+  if(ecoCpuLow&&!readerEcoActive())ecoCpuBusy();
   M5.update();
+  if(Serial.available()||usbPutActive)ecoCpuBusy();
   sdSerialPoll();
   if(usbPutActive){delay(1);return;}
-  if(!rebootAt&&!setupActive)cacheService();
+  if(!rebootAt&&!setupActive&&!readerEcoActive())cacheService();
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
   if(setupAP&&setupActive){sdHandleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
   else if(wifiAllowed&&!wifiApplyError) {
@@ -2678,6 +2701,7 @@ void loop(){
   if(localeRedraw){localeRedraw=false;focus=-1;draw();}
   if(!setupActive&&page==3&&btUiRevision!=mp_bt::revision()){btUiRevision=mp_bt::revision();focus=-1;draw();}
   static uint32_t bStart=0;static bool bDown=false,bLong=false;
+  if(M5.BtnA.wasPressed()||M5.BtnC.wasPressed()||M5.BtnB.wasPressed()||M5.BtnB.wasReleased()||M5.BtnB.isPressed()||M5.Touch.getDetail().wasPressed())ecoCpuBusy();
   if(M5.BtnB.wasPressed()){bStart=millis();bDown=true;bLong=false;}
   if(bDown&&M5.BtnB.isPressed()&&!bLong&&millis()-bStart>=800){bLong=true;if(setupActive){if(!rebootAt)stopSetup();}else{page=0;focus=-1;draw();}}
   if(M5.BtnB.wasReleased()&&bDown){bDown=false;if(!bLong){if(page==readerPage&&readerFull){readerToggleFull();focus=-1;draw();}else if(page==galleryPage&&galleryFull){galleryToggleFull();focus=-1;draw();}else if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];activateAt(r.x+r.w/2,r.y+r.h/2);}else{focus=0;draw();}}}
@@ -2694,17 +2718,18 @@ void loop(){
   if(!setupActive&&page==readerPage&&readerReady&&(!storageMounted||readerEpoch!=sdAdminEpoch)){focus=-1;draw();}
   if(page==readerPage&&readerReady&&!rebootAt&&!sdUploadSeen&&!usbPutActive){
    uint32_t now=millis();
-   if(readerPositionDirty&&((!readerPrefs.automatic&&now-readerChangedAt>=5000UL)||now-readerLastSave>=60000UL))readerSavePosition();
-   if((readerPrefsDirty||readerPortraitDirty||readerProgressDirty)&&!readerSettings)readerSavePrefs();
+   if(readerPositionDirty&&((!readerPrefs.automatic&&now-readerChangedAt>=5000UL)||now-readerLastSave>=60000UL)){ecoCpuBusy();readerSavePosition();}
+   if((readerPrefsDirty||readerPortraitDirty||readerProgressDirty)&&!readerSettings){ecoCpuBusy();readerSavePrefs();}
    bool eligible=readerAutoEligible();
    if(!eligible&&readerAuto.armed)readerAutoLog("PAUSE");
    if(readerAuto.sync(now,eligible))readerAutoLog("ARM");
    if(eligible&&readerAuto.due(now,readerIntervalMs())){
-    readerAutoLog("TURN");
+    ecoCpuBusy();readerAutoLog("TURN");
     if(readerNext(true)){focus=-1;draw();}
     else{readerAuto.reset();readerAutoLog("NO_PROGRESS");}
    }else if(eligible&&readerPrefs.indicator&&readerShownSeconds!=(readerRemaining()+4)/5*5){M5.Display.startWrite();readerCountdown();M5.Display.endWrite();}
   }
   if(!rebootAt&&!sdUploadSeen&&!usbPutActive&&!(page==galleryPage&&galleryFull)&&!(page==readerPage&&readerFull)){if(page==readerPage)readerClockPoll();else panelClockPoll();}
+  ecoCpuIdle(readerEcoActive()&&readerReady&&!readerSettings&&!readerNavMode&&!rebootAt&&!sdUploadSeen&&!usbPutActive&&!Serial.available());
   delay(30);
 }
