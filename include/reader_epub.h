@@ -83,7 +83,7 @@ struct Zip {
   return hit;
  }
  bool has(const std::string& name)const{bool dup;auto p=find(name,dup);return p||dup;}
- bool extract(const std::string& name,Buffer& out){
+ bool extract(const std::string& name,Buffer& out,bool binary=false){
   bool dup;const uint8_t* p=find(name,dup);if(!p||!validName(name))return false;
   uint16_t flags=u16(p+8),method=u16(p+10);uint32_t packed=u32(p+20),plain=u32(p+24),off=u32(p+42);
   // ZIP stored or raw DEFLATE, optional data descriptor, UTF-8 names.
@@ -99,7 +99,7 @@ struct Zip {
   if(!out.make(plain+1))return false;
   if(method==0){if(packed!=plain||!io.read(io.ctx,off+header,out.p,plain))return false;}
   else{Buffer compressed(io);if(!compressed.make(packed)||!io.read(io.ctx,off+header,compressed.p,packed)||!io.inflate(compressed.p,packed,out.p,plain))return false;}
-  if(io.crc(out.p,plain)!=u32(p+16)||memchr(out.p,0,plain))return false;
+  if(io.crc(out.p,plain)!=u32(p+16)||(!binary&&memchr(out.p,0,plain)))return false;
   out.p[plain]=0;out.n=plain;io.yield();return true;
  }
 };
@@ -358,5 +358,47 @@ static inline Result read(const IO& io,uint32_t size){
  if(!nav.toc)for(unsigned i=0;i<nav.chapters&&i<NavMax;i++)nav.entry[nav.toc++]=nav.chapter[i];
  unsigned validToc=0;for(unsigned i=0;i<nav.toc;i++)if(nav.entry[i].offset<r.length)nav.entry[validToc++]=nav.entry[i];nav.toc=validToc;
  r.navigation=reinterpret_cast<Navigation*>(metadata.take());r.data=text.take();r.error=nullptr;return r;
+}
+// Optional cover extraction. Kept separate from text loading so a missing,
+// corrupt or unsupported cover never prevents reading the book.
+enum class CoverFormat:uint8_t { None, Jpeg, Png };
+static inline CoverFormat readCover(const IO& io,uint32_t size,Buffer& out){
+ Zip zip(io,size);if(!zip.open()||zip.has("META-INF/encryption.xml"))return CoverFormat::None;
+ Buffer xml(io);
+ if(!zip.extract("mimetype",xml)||xml.n!=20||memcmp(xml.p,"application/epub+zip",20))return CoverFormat::None;
+ if(!zip.extract("META-INF/container.xml",xml))return CoverFormat::None;
+ std::string opf;
+ {XML x(xml);while(true){auto e=x.next();if(e.kind==Event::Error)return CoverFormat::None;if(e.kind==Event::Done)break;
+  if(e.kind==Event::Start&&e.name=="rootfile"&&opf.empty())opf=e.get("full-path");}}
+ if(!validName(opf)||!zip.extract(opf,xml))return CoverFormat::None;
+ std::vector<Item> items;bool manifest=false,metadata=false;std::string legacyId;
+ {XML x(xml);while(true){auto e=x.next();if(e.kind==Event::Error)return CoverFormat::None;if(e.kind==Event::Done)break;
+  if(e.kind==Event::Start){
+   if(e.name=="manifest"&&!e.self)manifest=true;
+   else if(e.name=="metadata"&&!e.self)metadata=true;
+   else if(metadata&&e.name=="meta"&&e.get("name")=="cover"){
+    auto id=e.get("content");if(id.empty()||id.size()>128||!legacyId.empty())return CoverFormat::None;legacyId=id;
+   }else if(manifest&&e.name=="item"){
+    if(items.size()>=SpineMax)return CoverFormat::None;
+    Item i;i.id=e.get("id");i.media=e.get("media-type");i.properties=e.get("properties");
+    if(i.id.empty()||i.id.size()>128)return CoverFormat::None;
+    for(const auto& old:items)if(old.id==i.id)return CoverFormat::None;
+    if(i.media=="image/jpeg"||i.media=="image/png")resolve(opf,e.get("href"),i.path);
+    items.push_back(std::move(i));
+   }
+  }else if(e.kind==Event::End){if(e.name=="manifest")manifest=false;if(e.name=="metadata")metadata=false;}
+ }}
+ const Item* cover=nullptr;
+ for(const auto& i:items)if(hasToken(i.properties,"cover-image")){if(cover)return CoverFormat::None;cover=&i;}
+ if(!cover&&!legacyId.empty())for(const auto& i:items)if(i.id==legacyId){cover=&i;break;}
+ if(!cover||cover->path.empty()||(cover->media!="image/jpeg"&&cover->media!="image/png"))return CoverFormat::None;
+ // Keep the existing 512 KiB per-entry budget and all ZIP CRC/path checks.
+ Buffer image(io);if(!zip.extract(cover->path,image,true))return CoverFormat::None;
+ const uint8_t png[]={137,80,78,71,13,10,26,10};
+ bool jpeg=cover->media=="image/jpeg";
+ if(jpeg?(image.n<4||image.p[0]!=255||image.p[1]!=216):(image.n<33||memcmp(image.p,png,8)))return CoverFormat::None;
+ // Caller must still validate image dimensions and successfully decode before display.
+ size_t n=image.n;if(!out.make(n))return CoverFormat::None;memcpy(out.p,image.p,n);
+ return jpeg?CoverFormat::Jpeg:CoverFormat::Png;
 }
 } // namespace mp_epub
