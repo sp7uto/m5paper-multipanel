@@ -62,6 +62,7 @@ static void historySetError(const String& error){
  xSemaphoreTake(aprsConfigLock,portMAX_DELAY);historyError=error.substring(0,240);xSemaphoreGive(aprsConfigLock);
 }
 static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* watch){
+ if(aprsPause.load()||gen!=aprsGeneration.load())return -5;
  historyAttempts.fetch_add(1);historyLastAt=millis();historyBytes=0;historyRows=0;historyOldRows=0;historyHttp=0;historyTransport=0;aprsHistoryCount=0;historySetError("");
  float dy=radius/110.5f,dx=radius/(110.5f*max(0.01f,cosf(lat*DEG_TO_RAD)));
  float north=min(90.0f,lat+dy),south=max(-90.0f,lat-dy),east=lon+dx,west=lon-dx;
@@ -74,6 +75,7 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  HistoryBuffer response;response.data.reserve(8192);
  IPAddress resolved;
  if(!WiFi.hostByName("openaprs.ai",resolved)){historySetError("DNS resolution failed");return -2;}
+ if(aprsPause.load()||gen!=aprsGeneration.load())return -5;
  WiFiClientSecure tls;
  tls.setCACert(aprsRootsPem);
  tls.setHandshakeTimeout(12);
@@ -81,6 +83,7 @@ static int historyFetch(uint32_t gen,float lat,float lon,float radius,String* wa
  if(!http.begin(tls,"https://openaprs.ai/api/graphql")){historySetError("HTTP client initialization failed");return -1;}
  http.setConnectTimeout(10000);http.setTimeout(12000);http.setReuse(false);
  http.addHeader("Content-Type","application/json");http.addHeader("Accept","application/json");
+ if(aprsPause.load()||gen!=aprsGeneration.load()){http.end();return -5;}
  int status=http.POST(body);historyHttp=status>0?status:0;historyTransport=status<0?status:0;
  if(status<=0){
   char detail[160]={};int tlsError=tls.lastError(detail,sizeof(detail));
@@ -107,8 +110,8 @@ static void aprsTimeSynced(struct timeval*){aprsClockSynced=true;}
 static void aprsHistoryWorker(void*){
  uint32_t last=0,done=0;bool online=false,clockStarted=false;
  for(;;){
-  bool connected=WiFi.status()==WL_CONNECTED&&!aprsPause.load();
-  if(!connected){online=false;clockStarted=false;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
+  bool connected=!aprsPause.load()&&WiFi.status()==WL_CONNECTED;
+  if(!connected){if(clockStarted){sntp_stop();clockStarted=false;}online=false;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
   if(!clockStarted){sntp_set_time_sync_notification_cb(aprsTimeSynced);configTime(0,0,"pool.ntp.org","time.cloudflare.com");clockStarted=true;}
   if(!aprsUtc()){aprsHistoryStatus=-6;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
   uint32_t gen=aprsGeneration.load(),now=millis();
@@ -116,7 +119,7 @@ static void aprsHistoryWorker(void*){
    float lat,lon,rad;String watch[3];bool enabled;
    xSemaphoreTake(aprsConfigLock,portMAX_DELAY);lat=aprsLat;lon=aprsLon;rad=aprsRadius;enabled=aprsValidCall(aprsCall);for(int i=0;i<3;i++)watch[i]=aprsWatch[i];gen=aprsGeneration.load();xSemaphoreGive(aprsConfigLock);
    online=true;done=gen;last=now;
-   if(enabled){aprsHistoryStatus=-8;int status=historyFetch(gen,lat,lon,rad,watch);aprsHistoryStatus=status;aprsRevision.fetch_add(1);}
+   if(enabled&&!aprsPause.load()){aprsHistoryStatus=-8;int status=historyFetch(gen,lat,lon,rad,watch);aprsHistoryStatus=status;aprsRevision.fetch_add(1);}
   }
   vTaskDelay(pdMS_TO_TICKS(1000));
  }
