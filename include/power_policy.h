@@ -13,4 +13,9 @@ struct Policy {
  Policy economy(bool enabled)const{return enabled?Policy(false,false,true):Policy(wifi,bt,false);}
  bool quietReader(bool reading,bool setup,bool rfIdle)const{return eco&&reading&&!setup&&rfIdle&&!wifi&&!bt;}
 };
+struct IdleClock {
+ uint32_t lastBusy=0;
+ void busy(uint32_t now){lastBusy=now;}
+ bool low(uint32_t now,bool eligible)const{return eligible&&uint32_t(now-lastBusy)>=2000U;}
+};
 }
