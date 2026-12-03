@@ -25,6 +25,7 @@
 #include "reader_auto.h"
 #include "power_policy.h"
 #include "power_stats.h"
+#include "power_history.h"
 #include "pocket_screensaver.h"
 #include "pocket_resume.h"
 #include "pocket_rehearsal.h"
@@ -719,6 +720,7 @@ static bool usbSdAdmin(const String& line){
 
 static void pocketTestCommand(const char* command);
 static void powerDiagnostics();
+static void powerHistoryCsv();
 static bool pocketStartRehearsal();
 static void sdSerialPoll(){
  static char line[1200];static size_t len=0;static bool overflow=false;
@@ -737,10 +739,11 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-power1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-power2");
     else if(!strcmp(line,"MP POCKET REHEARSE")){if(pocketStartRehearsal()){len=0;overflow=false;return;}Serial.println("MP_POCKET_REHEARSE=REFUSED");}
     else if(!strcmp(line,"MP POCKET SAVE")||!strcmp(line,"MP POCKET CHECK")||!strcmp(line,"MP POCKET RESTORE"))pocketTestCommand(line);
     else if(!strcmp(line,"MP POWER INFO"))powerDiagnostics();
+    else if(!strcmp(line,"MP POWER CSV"))powerHistoryCsv();
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else usbSdAdmin(String(line));
@@ -2300,15 +2303,35 @@ static void pocketPollRehearsal(){
 static bool readerEcoActive(){
  return readerEco&&!wifiApplyError&&mp_power::Policy(wifiAllowed,btAllowed,readerEco).quietReader(page==readerPage,setupActive,WiFi.getMode()==WIFI_OFF&&esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_IDLE&&esp_bluedroid_get_status()==ESP_BLUEDROID_STATUS_UNINITIALIZED);
 }
-// Session counters only, no periodic battery ADC or flash/SD writes.
+// Session counters and bounded voltage history, no flash/SD writes.
 static mp_power_stats::Counters powerStats;
-static bool powerActivityTab=false;
+static mp_power_history::History powerHistory;
+static unsigned powerSelectedTab=0,powerHistoryWindow=2;
+static constexpr uint64_t powerWindows[]={3600000ULL,21600000ULL,86400000ULL,604800000ULL};
 static void powerStatsPoll(bool force=false){
  uint32_t now=millis();if(!force&&powerStats.initialized&&now-powerStats.last<1000U)return;
  bool wifi=WiFi.getMode()!=WIFI_OFF||wifiApplyError;
  bool bt=esp_bt_controller_get_status()!=ESP_BT_CONTROLLER_STATUS_IDLE||esp_bluedroid_get_status()!=ESP_BLUEDROID_STATUS_UNINITIALIZED;
  bool reading=page==readerPage&&readerReady&&!readerSettings&&!readerNavMode&&!setupActive&&!saverPreview&&!pocketRehearsal;
  powerStats.update(now,{wifi,bt,reading,reading&&readerEco&&!wifi&&!bt,pocketRehearsal});
+}
+static void powerHistoryPoll(){
+ // Opportunistic sampling only; never wake or interrupt ECO reading or I/O.
+ if(setupActive||rebootAt||usbPutActive||sdUploadSeen||pocketRehearsal||saverPreview||readerEcoActive())return;
+ uint64_t now=powerStats.elapsed;
+ if(powerHistory.due(now))powerHistory.record(now,M5.Power.getBatteryVoltage());
+}
+static void powerHistoryCsv(){
+ powerStatsPoll(true);
+ Serial.println("MP_POWER_CSV_BEGIN");
+ Serial.println("session_ms,voltage_mv,status");
+ for(unsigned i=0;i<powerHistory.count();i++){
+  const auto& p=powerHistory.at(i);
+  if(p.mv>=0)Serial.printf("%llu,%d,OK\n",(unsigned long long)p.ms,int(p.mv));
+  else Serial.printf("%llu,,INVALID\n",(unsigned long long)p.ms);
+  if((i&31)==31)delay(1);
+ }
+ Serial.println("MP_POWER_CSV_END");
 }
 static String powerDuration(uint64_t ms){
  uint64_t sec=ms/1000;char buf[32];
@@ -2320,12 +2343,42 @@ static void powerDiagnostics(){
  Serial.printf("MP_BATTERY_MV=%d\nMP_BATTERY_PCT_EST=%d\nMP_BATTERY_CURRENT_MA=NA\nMP_CHARGING=UNKNOWN\nMP_RUNTIME_EST=NA\n",mp_power_stats::validVoltage(mv)?mv:-1,mp_power_stats::validLevel(pct,mv)?pct:-1);
  Serial.printf("MP_SESSION_MS=%llu\nMP_OBSERVED_MS=%llu\nMP_UNKNOWN_MS=%llu\nMP_WIFI_ACTIVE_MS=%llu\nMP_BT_ACTIVE_MS=%llu\nMP_RF_OFF_MS=%llu\nMP_READER_MS=%llu\nMP_READER_ECO_MS=%llu\nMP_POCKET_TRIAL_MS=%llu\nMP_POWER_END=OK\n",(unsigned long long)powerStats.elapsed,(unsigned long long)powerStats.observed,(unsigned long long)powerStats.unknown,(unsigned long long)powerStats.wifi,(unsigned long long)powerStats.bt,(unsigned long long)powerStats.rfOff,(unsigned long long)powerStats.reader,(unsigned long long)powerStats.eco,(unsigned long long)powerStats.trial);
 }
-static Rect powerTab(unsigned i){return {W-510+int(i)*245,140,230,38};}
+static Rect powerTab(unsigned i){return {W-735+int(i)*245,140,230,38};}
+static Rect powerWindowButton(unsigned i){return {44+int(i)*125,190,115,34};}
+static void powerHistoryScreen(){
+ const char* labels[]={"1 h","6 h","24 h","7 d"};
+ for(unsigned i=0;i<4;i++){Rect b=powerWindowButton(i);button(b,labels[i]);if(i==powerHistoryWindow)M5.Display.drawRect(b.x-3,b.y-3,b.w+6,b.h+6,TFT_BLACK);}
+ const uint64_t now=powerStats.elapsed,window=powerWindows[powerHistoryWindow];
+ auto sum=powerHistory.summarize(now,window);
+ const int x=110,y=244,w=W-160,h=144;
+ const int low=2500,high=4500;
+ M5.Display.drawRect(x,y,w+1,h+1,TFT_BLACK);
+ for(int mv=2500;mv<=4500;mv+=500){
+  int py=y+(high-mv)*h/(high-low);
+  textAt(String(mv/1000.0f,1),44,py-7,1);
+  if(mv!=low&&mv!=high)for(int px=x+4;px<x+w;px+=12)M5.Display.drawFastHLine(px,py,4,TFT_BLACK);
+ }
+ bool previous=false;mp_power_history::Point last{};int lx=0,ly=0;
+ for(unsigned i=0;i<powerHistory.count();i++){
+  const auto& p=powerHistory.at(i);
+  if(p.ms>now||now-p.ms>window)continue;
+  if(p.mv<0){previous=false;continue;}
+  int px=x+w-int((now-p.ms)*uint64_t(w)/window),py=y+(high-p.mv)*h/(high-low);
+  if(previous&&mp_power_history::link(last,p))M5.Display.drawLine(lx,ly,px,py,TFT_BLACK);
+  M5.Display.fillCircle(px,py,2,TFT_BLACK);previous=true;last=p;lx=px;ly=py;
+ }
+ textAt(String("-")+labels[powerHistoryWindow],x,y+h+8,1);textAt("0",x+w-10,y+h+8,1);
+ if(sum.count){
+  textAt(String("MIN ")+sum.min+" | MAX "+sum.max+" | DELTA "+(int(sum.last)-int(sum.first))+" mV | N="+sum.count,44,414,2);
+ }else textAt(uiLang==UiLang::PL?"BRAK POMIAROW":"NO SAMPLES",44,414,2);
+ textAt(uiLang==UiLang::PL?"RAM / SESJA | USB: MP POWER CSV":"RAM / SESSION | USB: MP POWER CSV",44,448,1);
+}
 static void powerScreen(){
  powerStatsPoll(true);
  auto pl=[](const char* en,const char* local){return uiLang==UiLang::PL?local:en;};
- button(powerTab(0),pl("BATTERY","AKUMULATOR"));button(powerTab(1),pl("ACTIVITY","AKTYWNOSC"));
- if(!powerActivityTab){
+ button(powerTab(0),pl("BATTERY","AKUMULATOR"));button(powerTab(1),pl("ACTIVITY","AKTYWNOSC"));button(powerTab(2),pl("HISTORY","HISTORIA"));
+ if(powerSelectedTab==2){powerHistoryScreen();return;}
+ if(powerSelectedTab==0){
   int mv=M5.Power.getBatteryVoltage(),pct=M5.Power.getBatteryLevel();
   bool v=mp_power_stats::validVoltage(mv),p=mp_power_stats::validLevel(pct,mv);
   textAt(String(pl("Voltage: ","Napiecie: "))+(v?String(mv/1000.0f,3)+" V":"N/A"),44,205,3);
@@ -2692,7 +2745,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.6-power1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-power2 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2752,7 +2805,7 @@ static void collectFocus(){
  }
  else if(page==3&&saverNetwork){add(saverPanelButton());add(pocketPanelTestButton());for(unsigned i=0;i<3;i++)add(saverModeButton(i));}
  else if(page==3){add(networkBtButton());add(btPowerButton());if(networkBt){if(btAllowed){add(btButton(0));add(btButton(1));}add(btButton(2));if(btView.state!=mp_bt::State::Scanning){if(btOffset)add(btPager(0));if(btOffset+6<btView.count)add(btPager(1));}}else{add(wifiPowerButton());add(ecoPowerButton());add(saverPanelButton());}}
- else if(page==8){add(powerTab(0));add(powerTab(1));}
+ else if(page==8){for(unsigned i=0;i<3;i++)add(powerTab(i));if(powerSelectedTab==2)for(unsigned i=0;i<4;i++)add(powerWindowButton(i));}
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
  else if(page==5){add(sensorTab(0));add(sensorTab(1));}
  else if(page==4){
@@ -2806,8 +2859,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-power1 | 180 deg":"v0.6.6-power1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-power1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-power2 | 180 deg":"v0.6.6-power2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-power2",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2880,7 +2933,8 @@ static void activateAt(int x,int y){
  else if(refreshRect().contains(x,y)){if(page==5){sensorRequested=true;}if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}if(page==readerPage){String p=readerPath;readerOpen(p);}draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
  else if(page==3&&btTouch(x,y)){focus=-1;draw();}
- else if(page==8&&(powerTab(0).contains(x,y)||powerTab(1).contains(x,y))){powerActivityTab=powerTab(1).contains(x,y);focus=-1;draw();}
+ else if(page==8&&(powerTab(0).contains(x,y)||powerTab(1).contains(x,y)||powerTab(2).contains(x,y))){powerSelectedTab=powerTab(2).contains(x,y)?2:powerTab(1).contains(x,y)?1:0;focus=-1;draw();}
+ else if(page==8&&powerSelectedTab==2){for(unsigned i=0;i<4;i++)if(powerWindowButton(i).contains(x,y)){powerHistoryWindow=i;focus=-1;draw();break;}}
  else if(page==5&&(sensorTab(0).contains(x,y)||sensorTab(1).contains(x,y))){sensorGraph=sensorTab(1).contains(x,y);focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
  else if(page==1&&sdLifecycleRect().contains(x,y)){const char* error=sdLifecycle(!storageMounted);if(error)Serial.println(String("SD_LIFECYCLE_ERROR=")+error);focus=-1;localeRedraw=true;}
@@ -2959,6 +3013,7 @@ void loop(){
   sdSerialPoll();
   if(pocketRehearsal)return;
   if(usbPutActive){delay(1);return;}
+  powerHistoryPoll();
   if(!rebootAt&&!setupActive&&!readerEcoActive())cacheService();
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
   if(setupAP&&setupActive){sdHandleClient();if(!rebootAt&&millis()-setupStarted>=300000UL)stopSetup();}
