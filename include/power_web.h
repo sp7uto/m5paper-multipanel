@@ -18,7 +18,9 @@ inline bool coordinates(const mp_power_history::Point& p,uint64_t now,uint64_t s
  return true;
 }
 inline int csvRow(char* out,size_t n,const mp_power_history::Point& p){
- int count=mp_power_stats::validVoltage(p.mv)?snprintf(out,n,"%llu,%d,OK\r\n",(unsigned long long)p.ms,int(p.mv)):snprintf(out,n,"%llu,,INVALID\r\n",(unsigned long long)p.ms);
- return count>=0&&size_t(count)<n?count:-1;
+ char row[48];
+ int count=mp_power_stats::validVoltage(p.mv)?snprintf(row,sizeof(row),"%llu,%d,OK\r\n",(unsigned long long)p.ms,int(p.mv)):snprintf(row,sizeof(row),"%llu,,INVALID\r\n",(unsigned long long)p.ms);
+ if(!out||count<0||size_t(count)>=sizeof(row)||size_t(count)>=n)return -1;
+ memcpy(out,row,size_t(count)+1);return count;
 }
 }
