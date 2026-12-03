@@ -28,6 +28,7 @@
 #include "power_stats.h"
 #include "power_history.h"
 #include "power_web.h"
+#include "web_control.h"
 #include "pocket_screensaver.h"
 #include "pocket_resume.h"
 #include "pocket_rehearsal.h"
@@ -744,7 +745,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-webpower1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-webcontrol1");
     else if(!strcmp(line,"MP POCKET REHEARSE")){if(pocketStartRehearsal()){len=0;overflow=false;return;}Serial.println("MP_POCKET_REHEARSE=REFUSED");}
     else if(!strcmp(line,"MP POCKET SAVE")||!strcmp(line,"MP POCKET CHECK")||!strcmp(line,"MP POCKET RESTORE"))pocketTestCommand(line);
     else if(!strcmp(line,"MP POWER INFO"))powerDiagnostics();
@@ -837,6 +838,7 @@ static void setupForm(){
  if(!setupAuthorized())return;
  String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</h1><p><a href='/aprs'>"+String(webTr("APRS diagnostics","Diagnostyka APRS"))+"</a> | <a href='/storage'>"+String(webTr("STORAGE","PAMIĘĆ"))+"</a> | <a href='/files'>"+String(webTr("SD card","Karta SD"))+"</a></p>";
  h+="<p><a href=\'/power\'>"+String(webTr("POWER statistics","ZASILANIE – statystyki"))+"</a></p>";
+ h+="<p><a href='/rf'>RF</a></p>";
  h+="<form method=post action=/language><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+webTr("Language","Język")+"</legend><label>"+webTr("Global language","Język globalny")+langSelect("lg",localeConfig[0],false)+"</label>";
  const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER","GALLERY","READER"};
  const char* names[]={"System","Meteo","Sieć","APRS","Czujniki","HA","Radio","Zasilanie","Galeria","Czytnik"};
@@ -2722,15 +2724,55 @@ static bool applyWifiPolicy(){
  aprsPause=false;aprsRefresh=true;
  connected=WiFi.status()==WL_CONNECTED;return true;
 }
-static void changePowerPolicy(const mp_power::Policy& policy){
- ecoCpuBusy();
- if(setupActive||rebootAt||usbPutActive||sdUploadSeen){radioSettingsError=true;return;}
- if(!radioSettingsSave(policy)){radioSettingsError=true;return;}
- radioSettingsError=false;readerEco=policy.eco;
+static bool webRfPending=false;
+static uint32_t webRfAt=0;
+static mp_power::Policy webRfPolicy;
+static void applySavedPowerPolicy(const mp_power::Policy& policy){
+ ecoCpuBusy();radioSettingsError=false;readerEco=policy.eco;
  if(btAllowed!=policy.bt){btAllowed=policy.bt;if(!btAllowed)mp_bt::stop();}
  if(wifiAllowed!=policy.wifi||wifiApplyError){wifiAllowed=policy.wifi;wifiApplyError=!applyWifiPolicy();}
  Serial.printf("MP_RADIO_POLICY wifi=%u bt=%u wifi_mode=%d wifi_error=%d\n",unsigned(wifiAllowed),unsigned(btAllowed),int(WiFi.getMode()),int(wifiApplyError));
  Serial.printf("MP_READER_ECO=%u\n",unsigned(readerEco));
+}
+static void changePowerPolicy(const mp_power::Policy& policy){
+ if(setupActive||rebootAt||usbPutActive||sdUploadSeen||webRfPending){radioSettingsError=true;return;}
+ if(!radioSettingsSave(policy)){radioSettingsError=true;return;}
+ applySavedPowerPolicy(policy);
+}
+static bool webControlReady(bool write){
+ if(!powerWebReady())return false;
+ if(setupActive||setupAP||webRfPending){server.send(503,"text/plain","Exit SETUP on device first");return false;}
+ if(write&&(server.arg("nonce")!=setupNonce||!setupNonce.length())){server.send(403,"text/plain","Forbidden");return false;}
+ return true;
+}
+static String webControlStart(const char* title){
+ return String("<!doctype html><html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>")+title+"</title><style>body{font:16px system-ui;max-width:740px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}button{padding:10px}img{max-width:100%;max-height:420px;object-fit:contain}p{overflow-wrap:anywhere}</style><h1>"+title+"</h1><p><a href='/'>SETUP</a> | <a href='/rf'>RF</a></p>";
+}
+static void webRfPage(){
+ if(!webControlReady(false))return;
+ auto current=mp_power::Policy(wifiAllowed,btAllowed,readerEco);
+ String h=webControlStart("MultiPanel RF");
+ h+="<p>Wi-Fi mode: "+String(int(WiFi.getMode()))+" | BT controller: "+String(int(esp_bt_controller_get_status()))+" | BT stack: "+String(int(esp_bluedroid_get_status()))+"</p>";
+ if(radioSettingsError||wifiApplyError)h+="<p>ERROR / check NETWORK</p>";
+ h+="<form method=post action='/rf'><input type=hidden name=nonce value='"+esc(setupNonce)+"'><input type=hidden name=expected value='"+String(current.encode())+"'>";
+ const char* names[]={"OFFLINE: Wi-Fi OFF / BT OFF","NORMAL: Wi-Fi ON / BT OFF","CUSTOM: Wi-Fi OFF / BT allowed","CUSTOM: Wi-Fi ON / BT allowed","READER ECO: Wi-Fi OFF / BT OFF"};
+ for(unsigned i=0;i<5;i++)h+="<label><input type=radio name=policy value='"+String(i)+"'"+(i==current.encode()?" checked":"")+"> "+names[i]+"</label>";
+ h+="<p>"+String(webTr("Wi-Fi OFF disconnects this page. Re-enable locally on M5Paper.","Wyłączenie Wi-Fi odłączy tę stronę. Ponowne włączenie lokalnie na M5Paper."))+"</p><label><input type=checkbox name=confirm value=1> "+webTr("Confirm Wi-Fi disconnection","Potwierdzam rozłączenie Wi-Fi")+"</label><button>"+webTr("Apply","Zastosuj")+"</button></form></html>";
+ powerWebHeaders();server.send(200,"text/html; charset=utf-8",h);
+}
+static void webRfSave(){
+ if(!webControlReady(true))return;
+ auto current=mp_power::Policy(wifiAllowed,btAllowed,readerEco);
+ int expected=mp_web_control::parsePolicy(server.arg("expected").c_str()),desired=mp_web_control::parsePolicy(server.arg("policy").c_str());
+ auto decision=mp_web_control::decide(expected,desired,current.encode(),server.arg("confirm")=="1");
+ using D=mp_web_control::Decision;
+ if(decision==D::Invalid){server.send(400,"text/plain","INVALID POLICY");return;}
+ if(decision==D::Stale||decision==D::Confirm){server.send(409,"text/plain",decision==D::Stale?"STALE FORM - REFRESH":"CONFIRM WIFI DISCONNECTION");return;}
+ if(decision==D::Unchanged){server.sendHeader("Location","/rf");server.send(303,"text/plain","");return;}
+ auto policy=mp_power::Policy::decode(uint8_t(desired));
+ if(!radioSettingsSave(policy)){radioSettingsError=true;server.send(500,"text/plain","NVS SAVE ERROR");return;}
+ webRfPolicy=policy;webRfPending=true;webRfAt=millis();
+ powerWebHeaders();server.send(200,"text/html; charset=utf-8",policy.wifi?"<p>Saved. Applying RF policy.</p><a href='/rf'>RF</a>":"<p>Saved. Wi-Fi will disconnect. Re-enable locally on M5Paper.</p>");
 }
 static void changeRadioPolicy(bool wifi,bool bt){changePowerPolicy(mp_power::Policy(wifiAllowed,btAllowed,readerEco).radios(wifi,bt));}
 static bool networkBt=false;
@@ -2873,7 +2915,7 @@ static SystemSnapshot systemSnapshot(){
 static void systemDiagnostics(){
  auto v=systemSnapshot();
  Serial.println("MP_SYSTEM_BEGIN");
- Serial.printf("MP_VERSION=0.6.6-webpower1\nMP_RESET_REASON=%d\nMP_RESET_LABEL=%s\nMP_UPTIME_MS=%llu\nMP_HEAP_FREE_BYTES=%lu\nMP_HEAP_MIN_BYTES=%lu\nMP_INTERNAL_LARGEST_BYTES=%lu\nMP_PSRAM_FREE_BYTES=%lu\nMP_PSRAM_TOTAL_BYTES=%lu\nMP_PSRAM_LARGEST_BYTES=%lu\n",int(esp_reset_reason()),resetLabel(),(unsigned long long)(esp_timer_get_time()/1000),(unsigned long)v.heap,(unsigned long)v.heapMin,(unsigned long)v.heapLargest,(unsigned long)v.psram,(unsigned long)v.psramTotal,(unsigned long)v.psramLargest);
+ Serial.printf("MP_VERSION=0.6.6-webcontrol1\nMP_RESET_REASON=%d\nMP_RESET_LABEL=%s\nMP_UPTIME_MS=%llu\nMP_HEAP_FREE_BYTES=%lu\nMP_HEAP_MIN_BYTES=%lu\nMP_INTERNAL_LARGEST_BYTES=%lu\nMP_PSRAM_FREE_BYTES=%lu\nMP_PSRAM_TOTAL_BYTES=%lu\nMP_PSRAM_LARGEST_BYTES=%lu\n",int(esp_reset_reason()),resetLabel(),(unsigned long long)(esp_timer_get_time()/1000),(unsigned long)v.heap,(unsigned long)v.heapMin,(unsigned long)v.heapLargest,(unsigned long)v.psram,(unsigned long)v.psramTotal,(unsigned long)v.psramLargest);
  Serial.printf("MP_WIFI_STATE=%s\nMP_WIFI_MODE=%d\nMP_WIFI_POLICY=%u\nMP_WIFI_CONNECTED=%u\nMP_BT_STATE=%s\nMP_BT_POLICY=%u\nMP_BT_SCAN_STATE=%u\nMP_BT_ERROR=%d\nMP_BT_CONTROLLER=%d\nMP_BT_STACK=%d\n",mp_diag::name(v.wifi),int(WiFi.getMode()),unsigned(wifiAllowed),unsigned(connected),mp_diag::name(v.bt),unsigned(btAllowed),v.btState,v.btError,int(esp_bt_controller_get_status()),int(esp_bluedroid_get_status()));
  Serial.printf("MP_SD_STATE=%s\nMP_SD_MOUNTED=%u\nMP_SD_VERIFIED=%u\nMP_SD_TOTAL_BYTES=%llu\nMP_SD_FREE_CACHED_BYTES=%llu\nMP_APRS_STATE=%s\nMP_APRS_WORKER_CREATED=%u\nMP_HISTORY_STATE=%s\nMP_HISTORY_WORKER_CREATED=%u\nMP_HISTORY_CODE=%d\nMP_HTTP_STARTED=%u\nMP_SENSOR_LAST_VALID=%u\nMP_RADIO_SAVE_ERROR=%u\nMP_CPU_FAULT=%u\nMP_POCKET_POWER_OFF=0\nMP_SYSTEM_END=OK\n",mp_diag::name(v.sd),unsigned(storageMounted),unsigned(storageVerified),(unsigned long long)storageTotalBytes,(unsigned long long)storageFree(),mp_diag::name(v.aprs),unsigned(diagAprsWorker),mp_diag::name(v.history),unsigned(diagHistoryWorker),v.historyCode,unsigned(serverStarted),unsigned(v.sensor),unsigned(radioSettingsError),unsigned(ecoCpuFault));
 }
@@ -2882,7 +2924,7 @@ static void systemDetailScreen(){
  auto pl=[](const char* en,const char* local){return uiLang==UiLang::PL?local:en;};
  button(systemTabButton(0),pl("OVERVIEW","OGOLNE"));button(systemTabButton(1),pl("MEMORY","PAMIEC"));button(systemServiceButton(),pl("SERVICES","USLUGI"));
  if(systemTab==0){
-  infoRow(195,tr("Firmware"),"0.6.6-webpower1");
+  infoRow(195,tr("Firmware"),"0.6.6-webcontrol1");
   infoRow(250,pl("Reset","Restart"),resetLabel());
   infoRow(305,tr("Uptime"),powerDuration(uint64_t(esp_timer_get_time()/1000)));
   textAt(String("SD: ")+mp_diag::name(v.sd)+" | "+storageMiB(storageFree())+" MiB",44,367,2);
@@ -3021,8 +3063,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-webpower1 | 180 deg":"v0.6.6-webpower1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-webpower1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-webcontrol1 | 180 deg":"v0.6.6-webcontrol1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-webcontrol1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -3208,6 +3250,8 @@ void setup(){
   server.on("/aprs",HTTP_GET,aprsDiagnostics);
   server.on("/power",HTTP_GET,powerWebPage);
   server.on("/power.csv",HTTP_GET,powerWebCsv);
+  server.on("/rf",HTTP_GET,webRfPage);
+  server.on("/rf",HTTP_POST,webRfSave);
   server.on("/storage",HTTP_GET,storageDiagnostics);
   server.on("/files",HTTP_GET,storageBrowse);
   server.on("/sd-download",HTTP_GET,storageDownload);
@@ -3229,6 +3273,10 @@ void setup(){
 }
 void loop(){
   if(recoveryActive){recoveryPoll();return;}
+  if(webRfPending){
+   if(millis()-webRfAt>=500U){webRfPending=false;applySavedPowerPolicy(webRfPolicy);if(page==3||page==8)draw();}
+   delay(20);return;
+  }
   if(ecoCpuLow&&!readerEcoActive())ecoCpuBusy();
   M5.update();
   powerStatsPoll();
@@ -3248,6 +3296,7 @@ void loop(){
     if(connected){if(!serverStarted){server.begin();serverStarted=true;}sdHandleClient();}
     else if(setupActive&&!setupAP){setupActive=false;page=1;focus=-1;draw();}
   }
+  if(webRfPending)return;
   if(localeRedraw){localeRedraw=false;focus=-1;draw();}
   if(!setupActive&&page==3&&btUiRevision!=mp_bt::revision()){btUiRevision=mp_bt::revision();focus=-1;draw();}
   static uint32_t bStart=0;static bool bDown=false,bLong=false;
