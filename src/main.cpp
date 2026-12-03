@@ -27,6 +27,7 @@
 #include "power_policy.h"
 #include "power_stats.h"
 #include "power_history.h"
+#include "power_web.h"
 #include "pocket_screensaver.h"
 #include "pocket_resume.h"
 #include "pocket_rehearsal.h"
@@ -743,7 +744,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-system1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-webpower1");
     else if(!strcmp(line,"MP POCKET REHEARSE")){if(pocketStartRehearsal()){len=0;overflow=false;return;}Serial.println("MP_POCKET_REHEARSE=REFUSED");}
     else if(!strcmp(line,"MP POCKET SAVE")||!strcmp(line,"MP POCKET CHECK")||!strcmp(line,"MP POCKET RESTORE"))pocketTestCommand(line);
     else if(!strcmp(line,"MP POWER INFO"))powerDiagnostics();
@@ -835,6 +836,7 @@ static void saveSensorCorrections(){
 static void setupForm(){
  if(!setupAuthorized())return;
  String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</h1><p><a href='/aprs'>"+String(webTr("APRS diagnostics","Diagnostyka APRS"))+"</a> | <a href='/storage'>"+String(webTr("STORAGE","PAMIĘĆ"))+"</a> | <a href='/files'>"+String(webTr("SD card","Karta SD"))+"</a></p>";
+ h+="<p><a href=\'/power\'>"+String(webTr("POWER statistics","ZASILANIE – statystyki"))+"</a></p>";
  h+="<form method=post action=/language><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+webTr("Language","Język")+"</legend><label>"+webTr("Global language","Język globalny")+langSelect("lg",localeConfig[0],false)+"</label>";
  const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER","GALLERY","READER"};
  const char* names[]={"System","Meteo","Sieć","APRS","Czujniki","HA","Radio","Zasilanie","Galeria","Czytnik"};
@@ -2348,6 +2350,69 @@ static void powerDiagnostics(){
  Serial.printf("MP_BATTERY_MV=%d\nMP_BATTERY_PCT_EST=%d\nMP_BATTERY_CURRENT_MA=NA\nMP_CHARGING=UNKNOWN\nMP_RUNTIME_EST=NA\n",mp_power_stats::validVoltage(mv)?mv:-1,mp_power_stats::validLevel(pct,mv)?pct:-1);
  Serial.printf("MP_SESSION_MS=%llu\nMP_OBSERVED_MS=%llu\nMP_UNKNOWN_MS=%llu\nMP_WIFI_ACTIVE_MS=%llu\nMP_BT_ACTIVE_MS=%llu\nMP_RF_OFF_MS=%llu\nMP_READER_MS=%llu\nMP_READER_ECO_MS=%llu\nMP_POCKET_TRIAL_MS=%llu\nMP_POWER_END=OK\n",(unsigned long long)powerStats.elapsed,(unsigned long long)powerStats.observed,(unsigned long long)powerStats.unknown,(unsigned long long)powerStats.wifi,(unsigned long long)powerStats.bt,(unsigned long long)powerStats.rfOff,(unsigned long long)powerStats.reader,(unsigned long long)powerStats.eco,(unsigned long long)powerStats.trial);
 }
+// Authenticated read-only pages. Build bounded output before sending headers;
+// never write SD/NVS, trigger ADC sampling or change radio state.
+static bool powerWebReady(){
+ if(!setupAuthorized())return false;
+ if(rebootAt||usbPutActive||sdUploadSeen||pocketRehearsal||saverPreview){
+  server.send(503,"text/plain","BUSY");return false;
+ }
+ return true;
+}
+static void powerWebHeaders(){
+ server.sendHeader("Cache-Control","no-store");
+ server.sendHeader("X-Content-Type-Options","nosniff");
+ server.sendHeader("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+}
+static void powerWebCsv(){
+ if(!powerWebReady())return;
+ String csv;
+ if(!csv.reserve(64+powerHistory.count()*42U)||!csv.concat("session_ms,voltage_mv,status\r\n")){server.send(503,"text/plain","LOW MEMORY");return;}
+ for(unsigned i=0;i<powerHistory.count();i++){
+  char row[48];int n=mp_power_web::csvRow(row,sizeof(row),powerHistory.at(i));
+  if(n<0||!csv.concat(row)){server.send(503,"text/plain","LOW MEMORY");return;}
+ }
+ powerWebHeaders();
+ server.sendHeader("Content-Disposition","attachment; filename=multipanel-power-history.csv");
+ server.send(200,"text/csv; charset=utf-8",csv);
+}
+static void powerWebPage(){
+ if(!powerWebReady())return;
+ int range=mp_power_web::windowIndex(server.arg("h").c_str());
+ if(range<0){server.send(400,"text/plain","INVALID RANGE");return;}
+ powerStatsPoll(true);const uint64_t now=powerStats.elapsed,span=mp_power_web::window(unsigned(range));
+ auto sum=powerHistory.summarize(now,span);
+ String graph;if(!graph.reserve(64+powerHistory.count()*25U)){server.send(503,"text/plain","LOW MEMORY");return;}
+ bool previous=false;mp_power_history::Point last{};
+ for(unsigned i=0;i<powerHistory.count();i++){
+  const auto& p=powerHistory.at(i);int x,y;
+  if(!mp_power_web::coordinates(p,now,span,x,y)){previous=false;continue;}
+  char segment[32];int n;
+  if(previous&&mp_power_history::link(last,p))n=snprintf(segment,sizeof(segment),"L%d %d ",x,y);
+  else n=snprintf(segment,sizeof(segment),"M%d %d l0.1 0 ",x,y);
+  if(n<0||size_t(n)>=sizeof(segment)||!graph.concat(segment)){server.send(503,"text/plain","LOW MEMORY");return;}
+  previous=true;last=p;
+ }
+ String h;if(!h.reserve(5500+graph.length())){server.send(503,"text/plain","LOW MEMORY");return;}
+ h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>MultiPanel POWER</title><style>body{font:16px system-ui;max-width:780px;margin:20px auto;padding:12px;color:#222}a{margin-right:12px}table{border-collapse:collapse;width:100%}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left}svg{width:100%;height:auto}p{line-height:1.5}</style><h1>MultiPanel POWER</h1>";
+ h+="<p><a href='/'>SETUP</a><a href='/power?h="+String(range==0?1:range==1?6:range==2?24:168)+"'>"+webTr("Refresh","Odśwież")+"</a><a href='/power.csv'>CSV</a></p>";
+ h+="<h2>"+String(webTr("Voltage history","Historia napięcia"))+"</h2><p><a href='/power?h=1'>1 h</a><a href='/power?h=6'>6 h</a><a href='/power?h=24'>24 h</a><a href='/power?h=168'>7 d</a></p>";
+ h+="<svg viewBox='0 0 664 220' role='img' aria-label='Voltage history'><rect x='48' y='12' width='600' height='180' fill='none' stroke='#888'/>";
+ for(int mv=2500;mv<=4500;mv+=500){int y=12+(4500-mv)*180/2000;
+  h+="<text x='4' y='"+String(y+4)+"' font-size='12'>"+String(mv/1000.0f,1)+" V</text><path d='M48 "+String(y)+"H648' stroke='#ccc' stroke-dasharray='3 4'/>";
+ }
+ h+="<path d='";if(!h.concat(graph)){server.send(503,"text/plain","LOW MEMORY");return;}
+ h+="' fill='none' stroke='#222' stroke-width='2' stroke-linecap='round'/><text x='48' y='210' font-size='12'>-"+String(range==0?"1 h":range==1?"6 h":range==2?"24 h":"7 d")+"</text><text x='648' y='210' font-size='12' text-anchor='end'>0</text></svg>";
+ if(sum.count)h+="<p>MIN "+String(sum.min)+" mV | MAX "+String(sum.max)+" mV | DELTA "+String(int(sum.last)-int(sum.first))+" mV | N="+String(sum.count)+"</p>";
+ else h+="<p>"+String(webTr("No valid samples in this window.","Brak poprawnych próbek w tym okresie."))+"</p>";
+ h+="<p>"+String(webTr("RAM session history, sampled about every 15 minutes outside Reader ECO. Gaps are not interpolated. No current or runtime estimate.","Historia sesji w RAM, próbki co około 15 minut poza Reader ECO. Luki nie są uzupełniane. Brak pomiaru prądu i szacunku autonomii."))+"</p>";
+ h+="<h2>"+String(webTr("Session activity","Aktywność sesji"))+"</h2><table><thead><tr><th>"+webTr("Counter","Licznik")+"</th><th>h:mm:ss</th></tr></thead><tbody>";
+ const char* names[]={webTr("Session","Sesja"),webTr("Wi-Fi active","Wi-Fi aktywne"),webTr("BT active","BT aktywny"),webTr("Both RF off","Oba RF wyłączone"),webTr("Reader","Czytnik"),"Reader ECO",webTr("Sleep trial","Próba snu"),webTr("Unobserved","Nieobserwowane")};
+ const uint64_t vals[]={powerStats.elapsed,powerStats.wifi,powerStats.bt,powerStats.rfOff,powerStats.reader,powerStats.eco,powerStats.trial,powerStats.unknown};
+ for(unsigned i=0;i<8;i++)h+="<tr><td>"+String(names[i])+"</td><td>"+powerDuration(vals[i])+"</td></tr>";
+ h+="</tbody></table><p>"+String(webTr("Sampled times; categories overlap. Sleep trial is not actual sleep. No automatic refresh.","Czasy próbkowane; kategorie nakładają się. Próba snu nie jest rzeczywistym snem. Brak automatycznego odświeżania."))+"</p></html>";
+ powerWebHeaders();server.send(200,"text/html; charset=utf-8",h);
+}
 static Rect powerTab(unsigned i){int step=(W-48)/4;return {24+int(i)*step,140,step-10,38};}
 static Rect powerProfileButton(unsigned i){return {44,205+int(i)*66,220,46};}
 static mp_power::Profile powerProfile(){return mp_power::profileOf(mp_power::Policy(wifiAllowed,btAllowed,readerEco));}
@@ -2808,7 +2873,7 @@ static SystemSnapshot systemSnapshot(){
 static void systemDiagnostics(){
  auto v=systemSnapshot();
  Serial.println("MP_SYSTEM_BEGIN");
- Serial.printf("MP_VERSION=0.6.6-system1\nMP_RESET_REASON=%d\nMP_RESET_LABEL=%s\nMP_UPTIME_MS=%llu\nMP_HEAP_FREE_BYTES=%lu\nMP_HEAP_MIN_BYTES=%lu\nMP_INTERNAL_LARGEST_BYTES=%lu\nMP_PSRAM_FREE_BYTES=%lu\nMP_PSRAM_TOTAL_BYTES=%lu\nMP_PSRAM_LARGEST_BYTES=%lu\n",int(esp_reset_reason()),resetLabel(),(unsigned long long)(esp_timer_get_time()/1000),(unsigned long)v.heap,(unsigned long)v.heapMin,(unsigned long)v.heapLargest,(unsigned long)v.psram,(unsigned long)v.psramTotal,(unsigned long)v.psramLargest);
+ Serial.printf("MP_VERSION=0.6.6-webpower1\nMP_RESET_REASON=%d\nMP_RESET_LABEL=%s\nMP_UPTIME_MS=%llu\nMP_HEAP_FREE_BYTES=%lu\nMP_HEAP_MIN_BYTES=%lu\nMP_INTERNAL_LARGEST_BYTES=%lu\nMP_PSRAM_FREE_BYTES=%lu\nMP_PSRAM_TOTAL_BYTES=%lu\nMP_PSRAM_LARGEST_BYTES=%lu\n",int(esp_reset_reason()),resetLabel(),(unsigned long long)(esp_timer_get_time()/1000),(unsigned long)v.heap,(unsigned long)v.heapMin,(unsigned long)v.heapLargest,(unsigned long)v.psram,(unsigned long)v.psramTotal,(unsigned long)v.psramLargest);
  Serial.printf("MP_WIFI_STATE=%s\nMP_WIFI_MODE=%d\nMP_WIFI_POLICY=%u\nMP_WIFI_CONNECTED=%u\nMP_BT_STATE=%s\nMP_BT_POLICY=%u\nMP_BT_SCAN_STATE=%u\nMP_BT_ERROR=%d\nMP_BT_CONTROLLER=%d\nMP_BT_STACK=%d\n",mp_diag::name(v.wifi),int(WiFi.getMode()),unsigned(wifiAllowed),unsigned(connected),mp_diag::name(v.bt),unsigned(btAllowed),v.btState,v.btError,int(esp_bt_controller_get_status()),int(esp_bluedroid_get_status()));
  Serial.printf("MP_SD_STATE=%s\nMP_SD_MOUNTED=%u\nMP_SD_VERIFIED=%u\nMP_SD_TOTAL_BYTES=%llu\nMP_SD_FREE_CACHED_BYTES=%llu\nMP_APRS_STATE=%s\nMP_APRS_WORKER_CREATED=%u\nMP_HISTORY_STATE=%s\nMP_HISTORY_WORKER_CREATED=%u\nMP_HISTORY_CODE=%d\nMP_HTTP_STARTED=%u\nMP_SENSOR_LAST_VALID=%u\nMP_RADIO_SAVE_ERROR=%u\nMP_CPU_FAULT=%u\nMP_POCKET_POWER_OFF=0\nMP_SYSTEM_END=OK\n",mp_diag::name(v.sd),unsigned(storageMounted),unsigned(storageVerified),(unsigned long long)storageTotalBytes,(unsigned long long)storageFree(),mp_diag::name(v.aprs),unsigned(diagAprsWorker),mp_diag::name(v.history),unsigned(diagHistoryWorker),v.historyCode,unsigned(serverStarted),unsigned(v.sensor),unsigned(radioSettingsError),unsigned(ecoCpuFault));
 }
@@ -2817,7 +2882,7 @@ static void systemDetailScreen(){
  auto pl=[](const char* en,const char* local){return uiLang==UiLang::PL?local:en;};
  button(systemTabButton(0),pl("OVERVIEW","OGOLNE"));button(systemTabButton(1),pl("MEMORY","PAMIEC"));button(systemServiceButton(),pl("SERVICES","USLUGI"));
  if(systemTab==0){
-  infoRow(195,tr("Firmware"),"0.6.6-system1");
+  infoRow(195,tr("Firmware"),"0.6.6-webpower1");
   infoRow(250,pl("Reset","Restart"),resetLabel());
   infoRow(305,tr("Uptime"),powerDuration(uint64_t(esp_timer_get_time()/1000)));
   textAt(String("SD: ")+mp_diag::name(v.sd)+" | "+storageMiB(storageFree())+" MiB",44,367,2);
@@ -2956,8 +3021,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-system1 | 180 deg":"v0.6.6-system1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-system1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-webpower1 | 180 deg":"v0.6.6-webpower1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-webpower1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -3141,6 +3206,8 @@ void setup(){
   server.on("/",HTTP_GET,setupForm);
   server.on("/save",HTTP_POST,saveSetup);
   server.on("/aprs",HTTP_GET,aprsDiagnostics);
+  server.on("/power",HTTP_GET,powerWebPage);
+  server.on("/power.csv",HTTP_GET,powerWebCsv);
   server.on("/storage",HTTP_GET,storageDiagnostics);
   server.on("/files",HTTP_GET,storageBrowse);
   server.on("/sd-download",HTTP_GET,storageDownload);
