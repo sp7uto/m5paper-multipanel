@@ -762,6 +762,7 @@ static void sdSerialPoll(){
  }
 }
 
+static unsigned galleryFormat(const String& path);
 static void storageBrowse(){
  if(!setupAuthorized())return;
  if(!storageMounted){server.send(503,"text/plain","SD not mounted");return;}
@@ -786,6 +787,7 @@ static void storageBrowse(){
   bool folder=entry.isDirectory();
   if(sdPathValid(child)){
    h+="<tr><td>"+esc(name)+(folder?"/":"")+"</td><td>"+(folder?String("-"):String((unsigned long)entry.size()))+"</td><td><a href='"+(folder?String("/files?p="):String("/sd-download?p="))+sdUrl(child)+"'>"+(folder?webTr("Open","Otwórz"):webTr("Download","Pobierz"))+"</a>";
+   if(!folder&&galleryFormat(child)&&entry.size()<=2UL*1024*1024&&!sdAdminProtected(child)&&!sdTempName(name))h+=" | <a href='/saver?p="+sdUrl(child)+"'>"+webTr("Screensaver","Wygaszacz")+"</a>";
    if(!folder&&sdTempName(name))h+=" | <a href='/sd-temp?p="+sdUrl(child)+"'>"+webTr("Temporary upload","Plik tymczasowy")+"</a>";
    else if(!sdAdminProtected(child))h+=" | <a href='/sd-manage?p="+sdUrl(child)+"'>"+webTr("Manage","Zarządzaj")+"</a>";
    h+="</td></tr>";
@@ -838,7 +840,7 @@ static void setupForm(){
  if(!setupAuthorized())return;
  String h="<!doctype html><html lang='"+String(globalLang()==UiLang::PL?"pl":"en")+"'><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</title><style>body{font:16px system-ui;max-width:680px;margin:24px auto;padding:12px}label{display:block;margin:12px 0}input:not([type=checkbox]),select{display:block;width:95%;padding:8px}button{padding:12px}fieldset{margin:16px 0}</style><h1>"+String(webTr("MultiPanel SETUP","MultiPanel USTAWIENIA"))+"</h1><p><a href='/aprs'>"+String(webTr("APRS diagnostics","Diagnostyka APRS"))+"</a> | <a href='/storage'>"+String(webTr("STORAGE","PAMIĘĆ"))+"</a> | <a href='/files'>"+String(webTr("SD card","Karta SD"))+"</a></p>";
  h+="<p><a href=\'/power\'>"+String(webTr("POWER statistics","ZASILANIE – statystyki"))+"</a></p>";
- h+="<p><a href='/rf'>RF</a></p>";
+ h+="<p><a href='/rf'>RF</a> | <a href='/saver'>"+String(webTr("Screensaver","Wygaszacz"))+"</a></p>";
  h+="<form method=post action=/language><input type=hidden name=nonce value='"+setupNonce+"'><fieldset><legend>"+webTr("Language","Język")+"</legend><label>"+webTr("Global language","Język globalny")+langSelect("lg",localeConfig[0],false)+"</label>";
  const char* ids[]={"SYSTEM","METEO","NETWORK","APRS","SENSOR","HA","RADIO","POWER","GALLERY","READER"};
  const char* names[]={"System","Meteo","Sieć","APRS","Czujniki","HA","Radio","Zasilanie","Galeria","Czytnik"};
@@ -2774,6 +2776,59 @@ static void webRfSave(){
  webRfPolicy=policy;webRfPending=true;webRfAt=millis();
  powerWebHeaders();server.send(200,"text/html; charset=utf-8",policy.wifi?"<p>Saved. Applying RF policy.</p><a href='/rf'>RF</a>":"<p>Saved. Wi-Fi will disconnect. Re-enable locally on M5Paper.</p>");
 }
+static bool webSaverImage(const String& path,bool decode){
+ unsigned kind=galleryFormat(path);
+ if(!storageMounted||!storageVerified||!sdPathValid(path)||sdAdminProtected(path)||sdTempName(path.substring(path.lastIndexOf('/')+1))||!kind)return false;
+ File f=SD.open(path,FILE_READ);size_t n=f&&!f.isDirectory()?f.size():0;
+ if(!n||n>galleryMaxBytes){f.close();return false;}
+ uint8_t* data=static_cast<uint8_t*>(heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+ if(!data){f.close();return false;}
+ size_t at=0;while(at<n){size_t want=min(n-at,size_t(4096));if(f.read(data+at,want)!=want)break;at+=want;delay(1);}f.close();
+ uint32_t w=0,h=0;bool ok=at==n&&galleryDimensions(data,n,kind,w,h);
+ if(ok&&decode){
+  M5Canvas image(&M5.Display);image.setPsram(true);image.setColorDepth(16);
+  ok=bool(image.createSprite(w,h));
+  if(ok){image.fillSprite(TFT_WHITE);if(kind==1)ok=image.drawJpg(data,n,0,0,w,h,0,0,1.0f,1.0f);
+   else if(kind==2)ok=image.drawPng(data,n,0,0,w,h,0,0,1.0f,1.0f);
+   else if(kind==3)ok=image.drawBmp(data,n,0,0,w,h,0,0,1.0f,1.0f);
+   else if(kind==4)ok=image.drawQoi(data,n,0,0,w,h,0,0,1.0f,1.0f);}
+ }
+ free(data);return ok;
+}
+static void webSaverPage(){
+ if(!webControlReady(false))return;
+ String path=server.arg("p");
+ if(!path.length()&&saverRecord.startsWith("C/"))path=saverRecord.substring(1);
+ bool available=path.length()&&webSaverImage(path,false);
+ String h=webControlStart("MultiPanel SCREENSAVER");
+ String selected=saverRecord=="L"?String("LAST SCREEN"):saverRecord=="B"?String("BUILTIN"):saverRecord.substring(1);
+ h+="<p>"+String(webTr("Current setting: ","Aktualne ustawienie: "))+esc(selected)+"</p>";
+ h+="<p><a href='/files?p=/multipanel/images'>"+String(webTr("Browse / upload images","Przeglądaj / prześlij obrazy"))+"</a> | <a href='/files'>SD</a></p>";
+ if(path.length()){h+="<p>"+esc(path)+" | "+(available?"HEADER OK":"UNAVAILABLE")+"</p>";if(available&&galleryFormat(path)!=4)h+="<img alt='Preview' src='/saver-image?p="+sdUrl(path)+"'>";}
+ h+="<form method=post action='/saver'><input type=hidden name=nonce value='"+esc(setupNonce)+"'><input type=hidden name=expected value='"+esc(saverRecord)+"'><input type=hidden name=epoch value='"+String(sdAdminEpoch)+"'><input type=hidden name=p value='"+esc(path)+"'>";
+ h+="<label><input type=radio name=mode value=L required> "+String(webTr("Last screen","Ostatni ekran"))+"</label><label><input type=radio name=mode value=B> "+webTr("Built-in","Wbudowany")+"</label>";
+ if(available)h+="<label><input type=radio name=mode value=C> "+String(webTr("Select this image","Wybierz ten obraz"))+"</label>";
+ h+="<button>"+String(webTr("Save","Zapisz"))+"</button></form><p>"+webTr("Reader sleep uses the current book cover independently.","Uśpienie czytnika niezależnie używa okładki książki.")+"</p></html>";
+ server.sendHeader("Cache-Control","no-store");server.sendHeader("X-Content-Type-Options","nosniff");server.sendHeader("Content-Security-Policy","default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");server.send(200,"text/html; charset=utf-8",h);
+}
+static void webSaverImageGet(){
+ if(!webControlReady(false))return;
+ String path=server.arg("p");unsigned kind=galleryFormat(path);
+ if(kind<1||kind>3||!webSaverImage(path,false)){server.send(404,"text/plain","IMAGE UNAVAILABLE");return;}
+ File f=SD.open(path,FILE_READ);if(!f||f.isDirectory()||f.size()>galleryMaxBytes){f.close();server.send(404,"text/plain","IMAGE UNAVAILABLE");return;}
+ powerWebHeaders();server.streamFile(f,kind==1?"image/jpeg":kind==2?"image/png":"image/bmp");f.close();
+}
+static void webSaverSave(){
+ if(!webControlReady(true))return;
+ if(server.arg("expected")!=saverRecord||server.arg("epoch")!=String(sdAdminEpoch)){server.send(409,"text/plain","STALE FORM - REFRESH");return;}
+ String mode=server.arg("mode"),record=mode;
+ if(mode=="C"){String path=server.arg("p");record="C"+path;
+  if(!saverValid(record)||!webSaverImage(path,true)){server.send(422,"text/plain","IMAGE INVALID OR MEMORY UNAVAILABLE");return;}
+ }else if(mode!="L"&&mode!="B"){server.send(400,"text/plain","INVALID MODE");return;}
+ if(record!=saverRecord&&!saverStore(record)){server.send(500,"text/plain","SAVE ERROR");return;}
+ saverMessage="OK";if(page==3||page==galleryPage)localeRedraw=true;
+ server.sendHeader("Location","/saver");server.send(303,"text/plain","");
+}
 static void changeRadioPolicy(bool wifi,bool bt){changePowerPolicy(mp_power::Policy(wifiAllowed,btAllowed,readerEco).radios(wifi,bt));}
 static bool networkBt=false;
 static unsigned btOffset=0;
@@ -3252,6 +3307,9 @@ void setup(){
   server.on("/power.csv",HTTP_GET,powerWebCsv);
   server.on("/rf",HTTP_GET,webRfPage);
   server.on("/rf",HTTP_POST,webRfSave);
+  server.on("/saver",HTTP_GET,webSaverPage);
+  server.on("/saver",HTTP_POST,webSaverSave);
+  server.on("/saver-image",HTTP_GET,webSaverImageGet);
   server.on("/storage",HTTP_GET,storageDiagnostics);
   server.on("/files",HTTP_GET,storageBrowse);
   server.on("/sd-download",HTTP_GET,storageDownload);
