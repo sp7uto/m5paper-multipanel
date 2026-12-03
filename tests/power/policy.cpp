@@ -27,5 +27,20 @@ int main(){
  clock.busy(UINT32_MAX-999);
  assert(!clock.low(999,true));
  assert(clock.low(1000,true));
+ using mp_power::Profile;
+ using mp_power::profileOf;
+ using mp_power::selectProfile;
+ for(unsigned i=0;i<5;i++){
+  auto p=Policy::decode(i);
+  assert(selectProfile(Profile::Normal,p).encode()==1);
+  assert(selectProfile(Profile::Offline,p).encode()==0);
+  assert(selectProfile(Profile::ReaderEco,p).encode()==4);
+  assert(selectProfile(Profile::Custom,p).encode()==i);
+ }
+ assert(profileOf(Policy::decode(0))==Profile::Offline);
+ assert(profileOf(Policy::decode(1))==Profile::Normal);
+ assert(profileOf(Policy::decode(2))==Profile::Custom);
+ assert(profileOf(Policy::decode(3))==Profile::Custom);
+ assert(profileOf(Policy::decode(4))==Profile::ReaderEco);
  puts("POWER_POLICY_TESTS=OK");
 }
