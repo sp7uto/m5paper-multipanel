@@ -2366,7 +2366,7 @@ static bool powerWebReady(){
 static void powerWebHeaders(){
  server.sendHeader("Cache-Control","no-store");
  server.sendHeader("X-Content-Type-Options","nosniff");
- server.sendHeader("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+ server.sendHeader("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
 }
 static void powerWebCsv(){
  if(!powerWebReady())return;
@@ -2773,8 +2773,9 @@ static void webRfSave(){
  if(decision==D::Unchanged){server.sendHeader("Location","/rf");server.send(303,"text/plain","");return;}
  auto policy=mp_power::Policy::decode(uint8_t(desired));
  if(!radioSettingsSave(policy)){radioSettingsError=true;server.send(500,"text/plain","NVS SAVE ERROR");return;}
- webRfPolicy=policy;webRfPending=true;webRfAt=millis();
+ webRfPolicy=policy;webRfPending=true;
  powerWebHeaders();server.send(200,"text/html; charset=utf-8",policy.wifi?"<p>Saved. Applying RF policy.</p><a href='/rf'>RF</a>":"<p>Saved. Wi-Fi will disconnect. Re-enable locally on M5Paper.</p>");
+ webRfAt=millis();
 }
 static bool webSaverImage(const String& path,bool decode){
  unsigned kind=galleryFormat(path);
