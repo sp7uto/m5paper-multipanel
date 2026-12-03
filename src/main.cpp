@@ -25,6 +25,7 @@
 #include "reader_auto.h"
 #include "power_policy.h"
 #include "pocket_screensaver.h"
+#include "pocket_resume.h"
 #include <esp32-hal-cpu.h>
 // Experimental clock changes are disabled in normal builds until device validation.
 #ifndef MP_EXPERIMENTAL_ECO_CPU
@@ -714,6 +715,7 @@ static bool usbSdAdmin(const String& line){
  usbAdminResult("UNKNOWN_COMMAND");return true;
 }
 
+static void pocketTestCommand(const char* command);
 static void sdSerialPoll(){
  static char line[1200];static size_t len=0;static bool overflow=false;
  if(usbPutActive&&millis()-usbPutAt>30000UL){usbPutError("TIMEOUT");len=0;overflow=false;}
@@ -731,7 +733,8 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-saver1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-pocket1");
+    else if(!strcmp(line,"MP POCKET SAVE")||!strcmp(line,"MP POCKET CHECK")||!strcmp(line,"MP POCKET RESTORE"))pocketTestCommand(line);
     else if(!strcmp(line,"MP POWER INFO"))Serial.printf("MP_POWER_ECO=%u\nMP_CPU_EXPERIMENT_ENABLED=%u\nMP_CPU_NORMAL_MHZ=%lu\nMP_CPU_ACTUAL_MHZ=%lu\nMP_CPU_TRANSITIONS=%lu\nMP_CPU_LOW_TOTAL_MS=%llu\nMP_CPU_FAULT=%u\nMP_POWER_END=OK\n",unsigned(readerEco),unsigned(ecoCpuExperiment),(unsigned long)normalCpuMHz,(unsigned long)getCpuFrequencyMhz(),(unsigned long)ecoCpuTransitions,(unsigned long long)ecoCpuLowTotalMs,unsigned(ecoCpuFault));
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
     else if(!strcmp(line,"MP APRS CACHE SAVE")){if(!rebootAt&&!setupActive)cacheService(true);Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
@@ -1578,6 +1581,61 @@ static void readerPrepare(){
  char key[16];key[0]='b';const char* hex="0123456789abcdef";for(int i=0;i<7;i++){key[1+i*2]=hex[readerIdentity[i]>>4];key[2+i*2]=hex[readerIdentity[i]&15];}key[15]=0;readerKey=key;
  readerRestore();readerLoadMarks();readerReady=true;readerLayoutDirty=true;readerLastSave=millis();readerStatus="OK";
  Serial.printf("MP_READER_OPEN=OK,%lu,%lu\n",(unsigned long)readerLength,(unsigned long)readerStart);
+}
+// Explicit test checkpoint; never read automatically during boot and never
+// arm the real pocket lock or touch hardware power controls.
+void draw();
+static bool pocketTestIdle(){
+ return !setupActive&&!rebootAt&&!usbPutActive&&!sdUploadSeen&&!saverPreview&&
+  (page==0||page==3||page==readerPage);
+}
+static bool pocketFlushReader(){
+ if(readerData||readerReady){
+  readerSavePosition();readerSavePrefs();
+  if(readerPositionDirty||readerPrefsDirty||readerPortraitDirty||readerProgressDirty)return false;
+ }
+ return true;
+}
+static bool pocketCapture(mp_resume::State& state){
+ if(!pocketTestIdle()||!pocketFlushReader())return false;
+ state=mp_resume::State{};
+ if(page==readerPage){
+  if(!readerReady||!storageMounted||!storageVerified||readerEpoch!=sdAdminEpoch||!readerBoundary(readerStart)||!sdPathValid(readerPath))return false;
+  state.view=mp_resume::View::Reader;state.offset=readerStart;state.portrait=readerPortrait;state.full=readerFull;
+  memcpy(state.identity,readerIdentity,32);memcpy(state.path,readerPath.c_str(),readerPath.length()+1);
+ }else if(page==3)state.view=mp_resume::View::Network;
+ return mp_resume::valid(state);
+}
+static bool pocketTestStore(const mp_resume::State& state){
+ uint8_t bytes[mp_resume::Size],check[mp_resume::Size];if(!mp_resume::encode(state,bytes))return false;
+ Preferences n;if(!n.begin("mp_pocket_test",false))return false;
+ bool ok=n.putBytes("resume",bytes,sizeof(bytes))==sizeof(bytes)&&n.getBytesLength("resume")==sizeof(check)&&n.getBytes("resume",check,sizeof(check))==sizeof(check)&&!memcmp(bytes,check,sizeof(bytes));
+ n.end();return ok;
+}
+static bool pocketTestLoad(mp_resume::State& state){
+ uint8_t bytes[mp_resume::Size];Preferences n;if(!n.begin("mp_pocket_test",true))return false;
+ bool ok=n.getBytesLength("resume")==sizeof(bytes)&&n.getBytes("resume",bytes,sizeof(bytes))==sizeof(bytes);
+ n.end();return ok&&mp_resume::decode(bytes,sizeof(bytes),state);
+}
+static bool pocketTestRestore(const mp_resume::State& state){
+ if(!pocketTestIdle()||!pocketFlushReader()||!mp_resume::valid(state))return false;
+ if(state.view!=mp_resume::View::Reader){page=unsigned(state.view);focus=-1;draw();return true;}
+ if(!storageMounted||!storageVerified||!sdPathValid(state.path)||!readerSupported(state.path))return false;
+ readerOpen(state.path);readerPrepare();
+ if(!readerReady||!mp_resume::matchReader(state,readerIdentity,readerFirst,readerLength,readerBoundary(state.offset))){
+  // Do not write an offset for a changed or missing book.
+  readerRelease();page=0;focus=-1;draw();return false;
+ }
+ readerStart=state.offset;readerPortrait=state.portrait;readerFull=state.full;
+ readerSettings=false;readerNavMode=0;readerPositionDirty=false;readerLayoutDirty=true;readerAuto.reset();
+ focus=-1;draw();return readerFrameReady;
+}
+static void pocketTestCommand(const char* command){
+ ecoCpuBusy();mp_resume::State state;bool ok=false;
+ if(!strcmp(command,"MP POCKET SAVE"))ok=pocketCapture(state)&&pocketTestStore(state);
+ else if(!strcmp(command,"MP POCKET CHECK"))ok=pocketTestLoad(state);
+ else if(!strcmp(command,"MP POCKET RESTORE"))ok=pocketTestLoad(state)&&pocketTestRestore(state);
+ Serial.printf("MP_POCKET_TEST=%s\nMP_POCKET_VIEW=%u\nMP_POCKET_OFFSET=%lu\nMP_POCKET_POWER_OFF=0\nMP_POCKET_END=%s\n",ok?"OK":"ERROR",unsigned(state.view),(unsigned long)state.offset,ok?"OK":"ERROR");
 }
 static const ReaderFont& readerFont(){return readerFonts[readerPrefs.family*7+readerPrefs.size];}
 static unsigned readerGlyphIndex(uint32_t cp){
@@ -2536,7 +2594,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.6-saver1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-pocket1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2653,8 +2711,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-saver1 | 180 deg":"v0.6.6-saver1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-saver1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-pocket1 | 180 deg":"v0.6.6-pocket1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-pocket1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
