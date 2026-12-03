@@ -736,7 +736,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
     else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-pocket2");
-    else if(!strcmp(line,"MP POCKET REHEARSE")){if(!pocketStartRehearsal())Serial.println("MP_POCKET_REHEARSE=REFUSED");}
+    else if(!strcmp(line,"MP POCKET REHEARSE")){if(pocketStartRehearsal()){len=0;overflow=false;return;}Serial.println("MP_POCKET_REHEARSE=REFUSED");}
     else if(!strcmp(line,"MP POCKET SAVE")||!strcmp(line,"MP POCKET CHECK")||!strcmp(line,"MP POCKET RESTORE"))pocketTestCommand(line);
     else if(!strcmp(line,"MP POWER INFO"))Serial.printf("MP_POWER_ECO=%u\nMP_CPU_EXPERIMENT_ENABLED=%u\nMP_CPU_NORMAL_MHZ=%lu\nMP_CPU_ACTUAL_MHZ=%lu\nMP_CPU_TRANSITIONS=%lu\nMP_CPU_LOW_TOTAL_MS=%llu\nMP_CPU_FAULT=%u\nMP_POWER_END=OK\n",unsigned(readerEco),unsigned(ecoCpuExperiment),(unsigned long)normalCpuMHz,(unsigned long)getCpuFrequencyMhz(),(unsigned long)ecoCpuTransitions,(unsigned long long)ecoCpuLowTotalMs,unsigned(ecoCpuFault));
     else if(!strcmp(line,"MP APRS CACHE INFO")){Serial.println(cacheDiagnostics());Serial.println("MP_APRS_END=OK");}
@@ -1205,6 +1205,7 @@ static Rect pocketPanelTestButton(){return {W-260,140,220,38};}
 static uint32_t saverPreviewAt=0;
 static bool showSaverPreview(bool fromReader);
 static Rect readerSaverPreviewButton(){return {W-190,H-98,170,36};}
+static Rect readerPocketTestButton(){return {W/3,H-98,min(180,W/3-20),36};}
 
 static uint32_t galleryWidth=0,galleryHeight=0,galleryBytes=0;
 static bool galleryReady=false,galleryDirty=false;
@@ -1800,8 +1801,12 @@ static void readerSettingsScreen(){
   if(i==0||i==1||i==2||i==3||i==6){viewButton(readerSettingButton(i,0),"-");viewButton(readerSettingButton(i,1),"+");if(i==6)viewButton(readerSettingButton(i,2),readerPrefs.minutes?"MIN":"SEC");}
   else viewButton(readerSettingButton(i,0),readerPortrait?"OK":"CHANGE");
  }
- viewButton(readerSettingsDone(),"BACK");viewText(saverMessage=="IMAGE UNAVAILABLE"?(uiLang==UiLang::PL?"BRAK OKLADKI":"NO COVER"):saverMessage=="NO MEMORY"?(uiLang==UiLang::PL?"BRAK PAMIECI":"NO MEMORY"):"Auto paused in settings",W/5+24,H-96,max(50,W-W/5-230),30,true);
- if(readerReady)button(readerSaverPreviewButton(),uiLang==UiLang::PL?"PODGLAD":"SAVER PREVIEW");
+ viewButton(readerSettingsDone(),"BACK");
+ if(readerReady){
+  button(readerSaverPreviewButton(),uiLang==UiLang::PL?"PODGLAD":"SAVER PREVIEW");
+  button(readerPocketTestButton(),uiLang==UiLang::PL?"TEST SNU":"TEST SLEEP");
+  if(saverMessage.length()&&saverMessage!="OK")Serial.println("MP_READER_SAVER_STATUS="+saverMessage);
+ }
 }
 static bool readerSettingsTouch(int x,int y){
  if(readerSettingsDone().contains(x,y)){readerSettings=false;readerSavePrefs();readerReflow();readerAutoLog("SETTINGS");return true;}
@@ -2691,7 +2696,7 @@ static void collectFocus(){
   else if(readerNavMode==6){add(readerToolBottom(0));add(readerToolBottom(4));}
   else if(readerNavMode==7){for(unsigned i=0;i<readerKeyCount;i++)add(readerSearchKey(i));for(int i=0;i<5;i++)add(readerToolBottom(i));}
   else if(readerNavMode){for(int i=0;i<12;i++)add(readerNumKey(i));add(readerNavBottom(1));}
-  else if(readerSettings){for(int row=0;row<9;row++){add(readerSettingButton(row,0));if(row==0||row==1||row==2||row==3||row==6)add(readerSettingButton(row,1));if(row==6)add(readerSettingButton(row,2));}add(readerSettingsDone());if(readerReady)add(readerSaverPreviewButton());}
+  else if(readerSettings){for(int row=0;row<9;row++){add(readerSettingButton(row,0));if(row==0||row==1||row==2||row==3||row==6)add(readerSettingButton(row,1));if(row==6)add(readerSettingButton(row,2));}add(readerSettingsDone());if(readerReady){add(readerSaverPreviewButton());add(readerPocketTestButton());}}
   else for(int i=0;i<6;i++)if(i==0||readerReady)add(readerControl(i));
   add(readerExitButton());add(readerOrientationButton());if(!readerSettings&&!readerNavMode)add(readerReloadButton());if(focus>=focusCount)focus=-1;return;
  }
@@ -2816,6 +2821,7 @@ static void stopSetup(){
  setupAP=false;setupActive=false;page=0;focus=-1;draw();
 }
 static void activateAt(int x,int y){
+ if(!setupActive&&page==readerPage&&!readerFull&&readerSettings&&readerReady&&readerPocketTestButton().contains(x,y)){if(!pocketStartRehearsal()){Serial.println("MP_POCKET_REHEARSE=REFUSED");draw();}return;}
  if(!setupActive&&page==readerPage&&!readerFull&&readerSettings&&readerReady&&readerSaverPreviewButton().contains(x,y)){showSaverPreview(true);if(!saverPreview)draw();return;}
  if(setupActive){if(homeRect().contains(x,y)&&!rebootAt)stopSetup();return;}
  if(page==readerPage){
@@ -2906,6 +2912,7 @@ void loop(){
   if(saverPreview){if(M5.Touch.getDetail().wasPressed()||M5.BtnB.wasReleased()||M5.BtnA.wasPressed()||M5.BtnC.wasPressed()||millis()-saverPreviewAt>=15000UL||Serial.available()){saverPreview=false;readerAuto.reset();focus=-1;draw();}delay(30);return;}
   if(Serial.available()||usbPutActive)ecoCpuBusy();
   sdSerialPoll();
+  if(pocketRehearsal)return;
   if(usbPutActive){delay(1);return;}
   if(!rebootAt&&!setupActive&&!readerEcoActive())cacheService();
   if(rebootAt&&int32_t(millis()-rebootAt)>=0)ESP.restart();
@@ -2924,12 +2931,14 @@ void loop(){
   if(!ignoreB&&M5.BtnB.wasPressed()){bStart=millis();bDown=true;bLong=false;}
   if(!ignoreB&&bDown&&M5.BtnB.isPressed()&&!bLong&&millis()-bStart>=800){bLong=true;if(setupActive){if(!rebootAt)stopSetup();}else{page=0;focus=-1;draw();}}
   if(!ignoreB&&M5.BtnB.wasReleased()&&bDown){bDown=false;if(!bLong){if(page==readerPage&&readerFull){readerToggleFull();focus=-1;draw();}else if(page==galleryPage&&galleryFull){galleryToggleFull();focus=-1;draw();}else if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];activateAt(r.x+r.w/2,r.y+r.h/2);}else{focus=0;draw();}}}
+  if(pocketRehearsal)return;
   int delta=M5.BtnA.wasPressed()?-1:(M5.BtnC.wasPressed()?1:0);
   if(rotation==3)delta=-delta;
   if(delta&&page==readerPage&&readerFull){if(delta>0?readerNext():readerPrev()){focus=-1;draw();}}
   else if(delta&&page==galleryPage&&galleryFull){if(galleryAdjacent(delta)){focus=-1;draw();}}
   else if(delta&&focusCount){focus=focus<0?(delta>0?0:focusCount-1):(focus+delta+focusCount)%focusCount;draw();}
   auto t=M5.Touch.getDetail();if(t.wasPressed()){focus=-1;activateAt(t.x,t.y);}
+  if(pocketRehearsal)return;
   if(!setupActive&&page==filesPage&&faMode>=2&&(!storageMounted||faEpoch!=sdAdminEpoch)&&faMode!=5){filesReset();focus=-1;draw();}
   if(!setupActive&&page==galleryPage&&galleryReady&&(!storageMounted||galleryEpoch!=sdAdminEpoch)){focus=-1;draw();}
   if(!setupActive&&!rebootAt&&!sdUploadSeen&&!usbPutActive&&!readerEcoActive()){if(sensorLocalPoll()&&page==5)draw();}
