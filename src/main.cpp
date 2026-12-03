@@ -29,6 +29,7 @@
 #include "pocket_screensaver.h"
 #include "pocket_resume.h"
 #include "pocket_rehearsal.h"
+#include "recovery_mode.h"
 #include <esp32-hal-cpu.h>
 // Experimental clock changes are disabled in normal builds until device validation.
 #ifndef MP_EXPERIMENTAL_ECO_CPU
@@ -739,7 +740,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-power2");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-recovery1");
     else if(!strcmp(line,"MP POCKET REHEARSE")){if(pocketStartRehearsal()){len=0;overflow=false;return;}Serial.println("MP_POCKET_REHEARSE=REFUSED");}
     else if(!strcmp(line,"MP POCKET SAVE")||!strcmp(line,"MP POCKET CHECK")||!strcmp(line,"MP POCKET RESTORE"))pocketTestCommand(line);
     else if(!strcmp(line,"MP POWER INFO"))powerDiagnostics();
@@ -2745,7 +2746,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.6-power2 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-recovery1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2859,8 +2860,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-power2 | 180 deg":"v0.6.6-power2 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-power2",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-recovery1 | 180 deg":"v0.6.6-recovery1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-recovery1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2947,12 +2948,70 @@ static void activateAt(int x,int y){
  else if(!page&&filesHomeButton().contains(x,y)){page=filesPage;filesEnter();focus=-1;draw();}
  else if(!page){for(unsigned i=0;i<8;i++)if(tileRect(i).contains(x,y)){page=i+1;if(page==5){sensorRequested=true;}focus=-1;draw();break;}}
 }
+// Isolated recovery path: no application preferences, SD, network services,
+// worker tasks or normal serial file-management commands are initialized.
+static bool recoveryActive=false;
+static bool recoveryRfOff=false;
+static mp_recovery::ExitGesture recoveryExit;
+static bool recoveryRequested(){
+ M5.update();mp_recovery::BootGesture gesture(millis(),M5.BtnA.isPressed());
+ while(gesture.pending()){
+  if(gesture.sample(millis(),M5.BtnA.isPressed()))return true;
+  delay(20);M5.update();
+ }
+ return false;
+}
+static void recoveryInfo(){
+ Serial.printf("MP_RECOVERY=1\nMP_RECOVERY_RF_OFF=%u\nMP_RECOVERY_SD_MOUNTED=%u\nMP_RECOVERY_RESET_REASON=%d\nMP_RECOVERY_HEAP=%lu\nMP_RECOVERY_PSRAM=%lu\nMP_RECOVERY_END=OK\n",
+ unsigned(recoveryRfOff),unsigned(storageMounted),int(esp_reset_reason()),(unsigned long)ESP.getFreeHeap(),(unsigned long)ESP.getFreePsram());
+}
+static void recoveryBegin(){
+ recoveryActive=true;
+ wifiAllowed=false;btAllowed=false;readerEco=false;
+ WiFi.persistent(false);WiFi.setAutoReconnect(false);
+ recoveryRfOff=WiFi.mode(WIFI_OFF)&&WiFi.getMode()==WIFI_OFF&&
+  esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_IDLE&&
+  esp_bluedroid_get_status()==ESP_BLUEDROID_STATUS_UNINITIALIZED;
+ auto& d=M5.Display;d.setRotation(3);d.setEpdMode(epd_mode_t::epd_quality);
+ d.startWrite();d.fillScreen(TFT_WHITE);d.setTextColor(TFT_BLACK,TFT_WHITE);
+ d.setTextSize(4);d.setCursor(28,30);d.print("MULTIPANEL / RECOVERY");
+ d.setTextSize(2);d.setCursor(28,105);d.print(recoveryRfOff?"RF OFF / SD NOT MOUNTED":"RF STATE ERROR / SD NOT MOUNTED");
+ d.setCursor(28,155);d.print("Application settings not loaded. No data erased.");
+ d.setCursor(28,205);d.print("Ustawienia aplikacji pominiete. Dane zachowane.");
+ d.setCursor(28,265);d.print("Release keys. Hold side key C 2 s, then release.");
+ d.setCursor(28,305);d.print("Zwolnij klawisze. Przytrzymaj C 2 s i zwolnij.");
+ d.setCursor(28,370);d.print("USB 115200: MP RECOVERY INFO");
+ d.setCursor(28,410);d.print("USB: MP RECOVERY RESTART");
+ d.endWrite();recoveryInfo();
+}
+static void recoveryPoll(){
+ M5.update();
+ // Side A must be released as well before accepting exit.
+ bool pressed=M5.BtnC.isPressed();
+ if(M5.BtnA.isPressed()){recoveryExit=mp_recovery::ExitGesture{};}
+ else if(recoveryExit.sample(millis(),pressed)){Serial.println("MP_RECOVERY_RESTART");Serial.flush();ESP.restart();return;}
+ static char line[80];static unsigned len=0;static bool overflow=false;
+ for(unsigned i=0;i<256&&Serial.available();i++){
+  int c=Serial.read();if(c<0)break;if(c=='\r')continue;
+  if(c=='\n'){
+   if(!overflow){line[len]=0;
+    if(!strcmp(line,"MP RECOVERY INFO"))recoveryInfo();
+    else if(!strcmp(line,"MP RECOVERY RESTART")){Serial.println("MP_RECOVERY_RESTART");Serial.flush();ESP.restart();return;}
+    else Serial.println("MP_RECOVERY_COMMAND=REFUSED");}
+   len=0;overflow=false;continue;
+  }
+  if(c<32||c>126||len>=sizeof(line)-1){overflow=true;continue;}
+  if(!overflow)line[len++]=char(c);
+ }
+ delay(30);
+}
 void setup(){
   Serial.setRxBufferSize(4096);
   Serial.begin(115200);
   Serial.printf("MP_BOOT_RESET_REASON=%d\n",int(esp_reset_reason()));
   auto cfg=M5.config();
   M5.begin(cfg);
+  if(recoveryRequested()){recoveryBegin();return;}
   normalCpuMHz=getCpuFrequencyMhz();ecoClock.busy(millis());
   storageInit();
   Serial.println("SD_STATUS="+storageStatus);
@@ -3004,6 +3063,7 @@ void setup(){
   Serial.printf("MULTIPANEL_UI_READY width=%d height=%d\n",W,H);
 }
 void loop(){
+  if(recoveryActive){recoveryPoll();return;}
   if(ecoCpuLow&&!readerEcoActive())ecoCpuBusy();
   M5.update();
   powerStatsPoll();
