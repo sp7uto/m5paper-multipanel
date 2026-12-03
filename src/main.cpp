@@ -740,7 +740,7 @@ static void sdSerialPoll(){
     else if(!strcmp(line,"MP SD CHECK LIBRARY"))sdSerialMoveBooks(false);
     else if(!strcmp(line,"MP SD MOVE LIBRARY"))sdSerialMoveBooks(true);
     else if(!strcmp(line,"MP CLOCK INFO"))panelClockDiagnostics();
-    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-recovery1");
+    else if(!strcmp(line,"MP VERSION"))Serial.println("MP_VERSION=0.6.6-profiles1");
     else if(!strcmp(line,"MP POCKET REHEARSE")){if(pocketStartRehearsal()){len=0;overflow=false;return;}Serial.println("MP_POCKET_REHEARSE=REFUSED");}
     else if(!strcmp(line,"MP POCKET SAVE")||!strcmp(line,"MP POCKET CHECK")||!strcmp(line,"MP POCKET RESTORE"))pocketTestCommand(line);
     else if(!strcmp(line,"MP POWER INFO"))powerDiagnostics();
@@ -2344,7 +2344,30 @@ static void powerDiagnostics(){
  Serial.printf("MP_BATTERY_MV=%d\nMP_BATTERY_PCT_EST=%d\nMP_BATTERY_CURRENT_MA=NA\nMP_CHARGING=UNKNOWN\nMP_RUNTIME_EST=NA\n",mp_power_stats::validVoltage(mv)?mv:-1,mp_power_stats::validLevel(pct,mv)?pct:-1);
  Serial.printf("MP_SESSION_MS=%llu\nMP_OBSERVED_MS=%llu\nMP_UNKNOWN_MS=%llu\nMP_WIFI_ACTIVE_MS=%llu\nMP_BT_ACTIVE_MS=%llu\nMP_RF_OFF_MS=%llu\nMP_READER_MS=%llu\nMP_READER_ECO_MS=%llu\nMP_POCKET_TRIAL_MS=%llu\nMP_POWER_END=OK\n",(unsigned long long)powerStats.elapsed,(unsigned long long)powerStats.observed,(unsigned long long)powerStats.unknown,(unsigned long long)powerStats.wifi,(unsigned long long)powerStats.bt,(unsigned long long)powerStats.rfOff,(unsigned long long)powerStats.reader,(unsigned long long)powerStats.eco,(unsigned long long)powerStats.trial);
 }
-static Rect powerTab(unsigned i){return {W-735+int(i)*245,140,230,38};}
+static Rect powerTab(unsigned i){int step=(W-48)/4;return {24+int(i)*step,140,step-10,38};}
+static Rect powerProfileButton(unsigned i){return {44,205+int(i)*66,220,46};}
+static mp_power::Profile powerProfile(){return mp_power::profileOf(mp_power::Policy(wifiAllowed,btAllowed,readerEco));}
+static const char* powerProfileName(){
+ switch(powerProfile()){
+  case mp_power::Profile::Normal:return "NORMAL";
+  case mp_power::Profile::Offline:return "OFFLINE";
+  case mp_power::Profile::ReaderEco:return "READER ECO";
+  default:return uiLang==UiLang::PL?"WLASNY":"CUSTOM";
+ }
+}
+static void powerProfilesScreen(){
+ auto pl=[](const char* en,const char* local){return uiLang==UiLang::PL?local:en;};
+ const char* names[]={"NORMAL","OFFLINE","READER ECO"};
+ const char* desc[]={pl("Wi-Fi ON; BT disabled","Wi-Fi WL.; BT wylaczony"),pl("Both radios disabled; normal reader","Oba radia wyl.; zwykly czytnik"),pl("Both radios disabled; reduced reader activity","Oba radia wyl.; oszczedny czytnik")};
+ for(unsigned i=0;i<3;i++){
+  Rect b=powerProfileButton(i);button(b,names[i]);
+  if(powerProfile()==mp_power::Profile(i))M5.Display.drawRect(b.x-3,b.y-3,b.w+6,b.h+6,TFT_BLACK);
+  textAt(desc[i],290,b.y+12,2);
+ }
+ textAt(String(pl("Saved profile: ","Zapisany profil: "))+powerProfileName(),44,410,2);
+ if(radioSettingsError||wifiApplyError)textAt(pl("ERROR - check NETWORK","BLAD - sprawdz SIEC"),44,440,2);
+ else textAt(pl("Independent switches in NETWORK","Niezalezne przelaczniki w SIECI"),44,440,2);
+}
 static Rect powerWindowButton(unsigned i){return {44+int(i)*125,190,115,34};}
 static void powerHistoryScreen(){
  const char* labels[]={"1 h","6 h","24 h","7 d"};
@@ -2377,7 +2400,8 @@ static void powerHistoryScreen(){
 static void powerScreen(){
  powerStatsPoll(true);
  auto pl=[](const char* en,const char* local){return uiLang==UiLang::PL?local:en;};
- button(powerTab(0),pl("BATTERY","AKUMULATOR"));button(powerTab(1),pl("ACTIVITY","AKTYWNOSC"));button(powerTab(2),pl("HISTORY","HISTORIA"));
+ button(powerTab(0),pl("BATTERY","AKUMULATOR"));button(powerTab(1),pl("ACTIVITY","AKTYWNOSC"));button(powerTab(2),pl("HISTORY","HISTORIA"));button(powerTab(3),pl("PROFILES","PROFILE"));
+ if(powerSelectedTab==3){powerProfilesScreen();return;}
  if(powerSelectedTab==2){powerHistoryScreen();return;}
  if(powerSelectedTab==0){
   int mv=M5.Power.getBatteryVoltage(),pct=M5.Power.getBatteryLevel();
@@ -2746,7 +2770,7 @@ void drawDetail(unsigned i){
   textAt(tiles[i].subtitle,92,136,2);
   d.drawRoundRect(24,175,W-48,H-245,10,TFT_BLACK);
   if(i==0){
-    infoRow(195,tr("Firmware"),"0.6.6-recovery1 - UI preview");
+    infoRow(195,tr("Firmware"),"0.6.6-profiles1 - UI preview");
     infoRow(250,tr("Device"),"M5Paper v1.1");
     infoRow(305,tr("Uptime"),String(millis()/1000)+" s");
     infoRow(360,tr("Free heap"),String(ESP.getFreeHeap()/1024)+" KiB");
@@ -2806,7 +2830,7 @@ static void collectFocus(){
  }
  else if(page==3&&saverNetwork){add(saverPanelButton());add(pocketPanelTestButton());for(unsigned i=0;i<3;i++)add(saverModeButton(i));}
  else if(page==3){add(networkBtButton());add(btPowerButton());if(networkBt){if(btAllowed){add(btButton(0));add(btButton(1));}add(btButton(2));if(btView.state!=mp_bt::State::Scanning){if(btOffset)add(btPager(0));if(btOffset+6<btView.count)add(btPager(1));}}else{add(wifiPowerButton());add(ecoPowerButton());add(saverPanelButton());}}
- else if(page==8){for(unsigned i=0;i<3;i++)add(powerTab(i));if(powerSelectedTab==2)for(unsigned i=0;i<4;i++)add(powerWindowButton(i));}
+ else if(page==8){for(unsigned i=0;i<4;i++)add(powerTab(i));if(powerSelectedTab==2)for(unsigned i=0;i<4;i++)add(powerWindowButton(i));if(powerSelectedTab==3)for(unsigned i=0;i<3;i++)add(powerProfileButton(i));}
  else if(page==1){add(setupRect());add(sdLifecycleRect());}
  else if(page==5){add(sensorTab(0));add(sensorTab(1));}
  else if(page==4){
@@ -2860,8 +2884,8 @@ void draw(){
   else if(page)button(homeRect(),tr("HOME"));
   else {button(filesHomeButton(),tr("FILES"));button(galleryHomeButton(),tr("GALLERY"));button(readerHomeButton(),tr("READER"));}
   if(!setupActive&&!(page==filesPage&&faMode>=2)&&!(page==readerPage&&readerSettings)){button(rotateRect(),tr("ROTATE"));button(refreshRect(),tr("REFRESH"));}
-  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-recovery1 | 180 deg":"v0.6.6-recovery1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
-  else textAt("v0.6.6-recovery1",510,H-34,1);
+  if(page||setupActive)textAt(rotationSaved ? (rotation==3?"v0.6.6-profiles1 | 180 deg":"v0.6.6-profiles1 | 0 deg") : tr("Rotation not saved"),W/2-125,H-34,2);
+  else textAt("v0.6.6-profiles1",510,H-34,1);
   }
   collectFocus();
   if(focus>=0&&focus<focusCount){Rect r=focusRects[focus];d.drawRoundRect(r.x+3,r.y+3,r.w-6,r.h-6,5,TFT_BLACK);d.drawRoundRect(r.x+4,r.y+4,r.w-8,r.h-8,4,TFT_BLACK);d.drawRoundRect(r.x-2,r.y-2,r.w+4,r.h+4,6,TFT_BLACK);}
@@ -2934,7 +2958,8 @@ static void activateAt(int x,int y){
  else if(refreshRect().contains(x,y)){if(page==5){sensorRequested=true;}if(page==filesPage)filesReset();if(page==galleryPage){galleryDirty=true;galleryEpoch=sdAdminEpoch;}if(page==readerPage){String p=readerPath;readerOpen(p);}draw();}
  else if(page&&homeRect().contains(x,y)){page=0;focus=-1;draw();}
  else if(page==3&&btTouch(x,y)){focus=-1;draw();}
- else if(page==8&&(powerTab(0).contains(x,y)||powerTab(1).contains(x,y)||powerTab(2).contains(x,y))){powerSelectedTab=powerTab(2).contains(x,y)?2:powerTab(1).contains(x,y)?1:0;focus=-1;draw();}
+ else if(page==8&&(powerTab(0).contains(x,y)||powerTab(1).contains(x,y)||powerTab(2).contains(x,y)||powerTab(3).contains(x,y))){for(unsigned i=0;i<4;i++)if(powerTab(i).contains(x,y)){powerSelectedTab=i;break;}focus=-1;draw();}
+ else if(page==8&&powerSelectedTab==3){for(unsigned i=0;i<3;i++)if(powerProfileButton(i).contains(x,y)){auto current=mp_power::Policy(wifiAllowed,btAllowed,readerEco);auto next=mp_power::selectProfile(mp_power::Profile(i),current);if(next.encode()!=current.encode()||radioSettingsError||wifiApplyError)changePowerPolicy(next);focus=-1;draw();break;}}
  else if(page==8&&powerSelectedTab==2){for(unsigned i=0;i<4;i++)if(powerWindowButton(i).contains(x,y)){powerHistoryWindow=i;focus=-1;draw();break;}}
  else if(page==5&&(sensorTab(0).contains(x,y)||sensorTab(1).contains(x,y))){sensorGraph=sensorTab(1).contains(x,y);focus=-1;draw();}
  else if(page==1&&setupRect().contains(x,y))startSetup();
