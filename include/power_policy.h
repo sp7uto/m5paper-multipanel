@@ -13,6 +13,22 @@ struct Policy {
  Policy economy(bool enabled)const{return enabled?Policy(false,false,true):Policy(wifi,bt,false);}
  bool quietReader(bool reading,bool setup,bool rfIdle)const{return eco&&reading&&!setup&&rfIdle&&!wifi&&!bt;}
 };
+enum class Profile:uint8_t { Normal, Offline, ReaderEco, Custom };
+inline Profile profileOf(const Policy& p){
+ if(p.eco)return Profile::ReaderEco;
+ if(p.wifi&&!p.bt)return Profile::Normal;
+ if(!p.wifi&&!p.bt)return Profile::Offline;
+ return Profile::Custom;
+}
+// Custom means preserve the current independent RF selections.
+inline Policy selectProfile(Profile profile,const Policy& current){
+ switch(profile){
+  case Profile::Normal:return Policy(true,false,false);
+  case Profile::Offline:return Policy(false,false,false);
+  case Profile::ReaderEco:return Policy(false,false,true);
+  default:return current;
+ }
+}
 struct IdleClock {
  uint32_t lastBusy=0;
  void busy(uint32_t now){lastBusy=now;}
